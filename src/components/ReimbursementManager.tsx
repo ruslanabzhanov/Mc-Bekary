@@ -22,7 +22,6 @@ const dateOf = (iso: string) => new Date(iso).toLocaleDateString('sv-SE', { time
 const money = (n: number) => `${n < 0 ? '−' : ''}${Math.abs(Math.round(n)).toLocaleString('ru-RU')} ₸`;
 const WHO_KEY = 'mc-bekary-reimb-who';
 const CAT_KEY = 'mc-bekary-reimb-cat';
-const SUB_KEY = 'mc-bekary-reimb-sub';
 
 // Категории расходов, как в таблице бухгалтера: у каждой свой цвет строки.
 interface Cat {
@@ -237,11 +236,9 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
     }
   });
   const [category, setCategory] = useState(() => readLs(CAT_KEY));
-  const [subcategory, setSubcategory] = useState(() => readLs(SUB_KEY));
   const [cats, setCats] = useState<Cat[]>([]);
   const [showCats, setShowCats] = useState(false);
   const [newCat, setNewCat] = useState('');
-  const [newSub, setNewSub] = useState<Record<string, string>>({});
   const [title, setTitle] = useState('');
   const titleRef = useRef<HTMLInputElement>(null);
   const [amount, setAmount] = useState('');
@@ -323,7 +320,7 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
     run(async () => {
       const body =
         kind === 'expense'
-          ? { kind, who, title, amount: Number(amount.replace(/\s/g, '').replace(',', '.')), date, category, subcategory }
+          ? { kind, who, title, amount: Number(amount.replace(/\s/g, '').replace(',', '.')), date, category }
           : { kind, title: topNote, amount: Number(topAmount.replace(/\s/g, '').replace(',', '.')), date: topDate };
       const d = await api<{ line: ReimbursementLine; warning?: string }>(`/${id}/lines`, { method: 'POST', body });
       setLines((prev) => [...prev, d.line]);
@@ -331,7 +328,6 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
       if (kind === 'expense') {
         writeLs(WHO_KEY, who.trim());
         writeLs(CAT_KEY, category);
-        writeLs(SUB_KEY, subcategory);
         setTitle('');
         setAmount('');
         // Расходов за раз 5–15: на компьютере курсор сразу возвращается в «на что потратил».
@@ -404,11 +400,22 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
     'w-full px-3 min-h-[46px] text-base border border-slate-300 rounded-xl bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500';
   const label = 'block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1';
   const rowInput = 'w-full min-w-0 px-2.5 min-h-[42px] text-sm border border-slate-300 rounded-xl bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500';
+  const amountNum = Number(amount.replace(/\s/g, '').replace(',', '.'));
+  const rowComplete = !!category && who.trim().length >= 2 && title.trim().length >= 2 && Number.isFinite(amountNum) && amountNum > 0 && !!date;
+  const rowEmpty = !title.trim() && !amount.trim();
   const onEnter = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !busy) {
-      e.preventDefault();
-      addLine('expense');
-    }
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    if (rowComplete && !busy) addLine('expense');
+  };
+  // Строка добавляется сама: как только она заполнена и фокус ушёл из неё (Tab, Enter или нажатие в другом месте).
+  const autoSaveOnLeave = (e: React.FocusEvent<HTMLDivElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    if (rowComplete && !busy) addLine('expense');
+  };
+  const clearRow = () => {
+    setTitle('');
+    setAmount('');
   };
 
   return (
@@ -503,12 +510,13 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
         )}
       </div>
 
-      {/* Расходы: как в таблице бухгалтера. Категория, подкатегория, кто, на что, сумма; строка цветом категории */}
+      {/* Расходы: как в таблице бухгалтера. Категория, кто, на что, сумма; строка цветом категории.
+          Новая строка внизу добавляется сама, когда заполнена; у готовой строки справа корзинка. */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden" id="reimb-expenses">
         <div className="px-4 py-2.5 border-b border-slate-100 flex items-center gap-2 text-slate-600">
           <Wallet className="w-4 h-4" />
           <h3 className="text-xs font-black uppercase tracking-wider">Расходы</h3>
-          {isDraft && <span className="ml-auto text-[10px] text-slate-400 hidden md:inline">заполните строку и нажмите Enter</span>}
+          {isDraft && <span className="ml-auto text-[10px] text-slate-400 hidden md:inline">строка добавится сама, когда заполните её</span>}
           {isDraft && (
             <button
               id="btn-edit-categories"
@@ -521,55 +529,29 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
         </div>
 
         {isDraft && showCats && (
-          <div id="reimb-cats-panel" className="px-3 py-3 bg-slate-50 border-b border-slate-100 space-y-2.5">
+          <div id="reimb-cats-panel" className="px-3 py-3 bg-slate-50 border-b border-slate-100 space-y-2">
             {cats.map((c) => (
-              <div key={c.name} className="rounded-xl border border-slate-200 bg-white p-2.5">
-                <div className="flex items-center gap-2">
-                  <span className={`w-3.5 h-3.5 rounded-full shrink-0 ${COLOR_DOT[c.color] || COLOR_DOT.gray}`} />
-                  <span className="font-bold text-sm text-slate-900 flex-1 min-w-0 truncate">{c.name}</span>
-                  <select
-                    value={c.color}
-                    onChange={(e) => saveCats(cats.map((x) => (x.name === c.name ? { ...x, color: e.target.value } : x)))}
-                    aria-label={`Цвет категории ${c.name}`}
-                    className="text-xs border border-slate-200 rounded-lg px-1.5 py-1 bg-white"
-                  >
-                    {Object.keys(COLOR_NAME).map((k) => (
-                      <option key={k} value={k}>{COLOR_NAME[k]}</option>
-                    ))}
-                  </select>
-                  <button
-                    onClick={() => window.confirm(`Убрать категорию «${c.name}» из списка? Прошлые расходы останутся как есть.`) && saveCats(cats.filter((x) => x.name !== c.name))}
-                    disabled={cats.length <= 1}
-                    aria-label={`Убрать категорию ${c.name}`}
-                    className="w-8 h-8 rounded-lg text-slate-300 hover:text-rose-600 disabled:opacity-30 flex items-center justify-center"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-                <div className="flex flex-wrap gap-1.5 mt-2">
-                  {c.subs.map((sub) => (
-                    <span key={sub} className="inline-flex items-center gap-1 text-[11px] font-semibold bg-slate-100 text-slate-700 rounded-full pl-2.5 pr-1 py-1">
-                      {sub}
-                      <button onClick={() => saveCats(cats.map((x) => (x.name === c.name ? { ...x, subs: x.subs.filter((y) => y !== sub) } : x)))} aria-label={`Убрать ${sub}`} className="w-4 h-4 rounded-full hover:bg-slate-200 flex items-center justify-center">
-                        <X className="w-3 h-3" />
-                      </button>
-                    </span>
+              <div key={c.name} className="rounded-xl border border-slate-200 bg-white p-2.5 flex items-center gap-2">
+                <span className={`w-3.5 h-3.5 rounded-full shrink-0 ${COLOR_DOT[c.color] || COLOR_DOT.gray}`} />
+                <span className="font-bold text-sm text-slate-900 flex-1 min-w-0 truncate">{c.name}</span>
+                <select
+                  value={c.color}
+                  onChange={(e) => saveCats(cats.map((x) => (x.name === c.name ? { ...x, color: e.target.value } : x)))}
+                  aria-label={`Цвет категории ${c.name}`}
+                  className="text-xs border border-slate-200 rounded-lg px-1.5 py-1 bg-white"
+                >
+                  {Object.keys(COLOR_NAME).map((k) => (
+                    <option key={k} value={k}>{COLOR_NAME[k]}</option>
                   ))}
-                  <input
-                    value={newSub[c.name] || ''}
-                    onChange={(e) => setNewSub((m) => ({ ...m, [c.name]: e.target.value }))}
-                    onKeyDown={(e) => {
-                      if (e.key !== 'Enter') return;
-                      e.preventDefault();
-                      const v = (newSub[c.name] || '').trim();
-                      if (v.length < 2 || c.subs.some((x) => x.toLowerCase() === v.toLowerCase())) return;
-                      saveCats(cats.map((x) => (x.name === c.name ? { ...x, subs: [...x.subs, v] } : x)));
-                      setNewSub((m) => ({ ...m, [c.name]: '' }));
-                    }}
-                    placeholder="+ подкатегория, Enter"
-                    className="text-[11px] min-w-[140px] flex-1 border border-dashed border-slate-300 rounded-full px-2.5 py-1 bg-white focus:outline-none focus:border-indigo-400"
-                  />
-                </div>
+                </select>
+                <button
+                  onClick={() => window.confirm(`Убрать категорию «${c.name}» из списка? Прошлые расходы останутся как есть.`) && saveCats(cats.filter((x) => x.name !== c.name))}
+                  disabled={cats.length <= 1}
+                  aria-label={`Убрать категорию ${c.name}`}
+                  className="w-8 h-8 rounded-lg text-slate-300 hover:text-rose-600 disabled:opacity-30 flex items-center justify-center"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
               </div>
             ))}
             <div className="flex gap-2">
@@ -592,41 +574,66 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
         )}
 
         <div id="reimb-expense-list" className="flex flex-col">
-          <div className="hidden md:grid md:grid-cols-[128px_minmax(0,1.1fr)_minmax(0,1.2fr)_minmax(0,0.8fr)_minmax(0,1.6fr)_112px_40px] gap-x-2 px-3 py-2 bg-slate-50 text-[9px] font-black uppercase tracking-wider text-slate-400 border-b border-slate-100">
+          <div className="hidden md:grid md:grid-cols-[128px_minmax(0,1.2fr)_minmax(0,0.9fr)_minmax(0,1.9fr)_112px_40px] gap-x-2 px-3 py-2 bg-slate-50 text-[9px] font-black uppercase tracking-wider text-slate-400 border-b border-slate-100">
             <span>Число</span>
             <span>Категория</span>
-            <span>Подкатегория</span>
             <span>Кто</span>
             <span>На что потратил</span>
             <span className="text-right">Сумма</span>
             <span />
           </div>
 
+          {sortedExpenses.length === 0 && !isDraft && <p className="px-4 py-5 text-center text-sm text-slate-400">Расходов нет.</p>}
+          {sortedExpenses.map((l) => {
+            const bg = COLOR_BG[cats.find((c) => c.name === l.category)?.color || 'gray'] || COLOR_BG.gray;
+            const del = isDraft ? (
+              <button onClick={() => removeLine(l)} disabled={busy} aria-label={`Удалить строку: ${l.title}`} className="w-8 h-8 justify-self-end rounded-lg text-slate-500 hover:text-rose-600 hover:bg-white/70 flex items-center justify-center">
+                <Trash2 className="w-4 h-4" />
+              </button>
+            ) : null;
+            return (
+              <div key={l.id} data-expense-row className={`${bg} border-b border-white/70 text-xs`}>
+                {/* компьютер: всё в одну строку, как в таблице */}
+                <div className="hidden md:grid md:grid-cols-[128px_minmax(0,1.2fr)_minmax(0,0.9fr)_minmax(0,1.9fr)_112px_40px] gap-x-2 px-3 py-2 items-center">
+                  <span className="text-slate-600 tabular-nums">{fullDate(l.date)}</span>
+                  <span className="font-bold text-slate-900 break-words">{l.category || '—'}</span>
+                  <span className="font-semibold text-slate-900 break-words">{l.who}</span>
+                  <span className="text-slate-800 break-words">{l.title}</span>
+                  <span className="text-right font-black tabular-nums text-slate-900">{l.amount.toLocaleString('ru-RU')}</span>
+                  {del || <span />}
+                </div>
+                {/* телефон: две строки */}
+                <div className="md:hidden px-3 py-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="min-w-0 text-[11px] text-slate-600">
+                      {shortDate(l.date)} · <b className="text-slate-900">{l.category || 'без категории'}</b>
+                    </span>
+                    <span className="shrink-0 font-black tabular-nums text-slate-900 text-sm">{money(l.amount)}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 mt-0.5">
+                    <span className="min-w-0 text-slate-800 break-words">
+                      <b>{l.who}</b> — {l.title}
+                    </span>
+                    {del}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+
           {isDraft && (
-            <div id="reimb-add-row" className="order-first md:order-none grid grid-cols-2 md:grid-cols-[128px_minmax(0,1.1fr)_minmax(0,1.2fr)_minmax(0,0.8fr)_minmax(0,1.6fr)_112px_40px] gap-2 px-3 py-2.5 bg-indigo-50/50 border-b border-indigo-100">
+            <div
+              id="reimb-add-row"
+              onBlur={autoSaveOnLeave}
+              className="order-first md:order-none grid grid-cols-2 md:grid-cols-[128px_minmax(0,1.2fr)_minmax(0,0.9fr)_minmax(0,1.9fr)_112px_40px] gap-2 px-3 py-2.5 bg-indigo-50/50 border-t border-indigo-100"
+            >
               <input type="date" value={date} max={almatyToday()} onChange={(e) => setDate(e.target.value)} onKeyDown={onEnter} aria-label="Число" className={rowInput} />
-              <select
-                id="input-category"
-                value={category}
-                onChange={(e) => {
-                  setCategory(e.target.value);
-                  setSubcategory('');
-                }}
-                aria-label="Категория"
-                className={rowInput}
-              >
+              <select id="input-category" value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Категория" className={rowInput}>
                 <option value="">категория</option>
                 {cats.map((c) => (
                   <option key={c.name} value={c.name}>{c.name}</option>
                 ))}
                 {category && !cats.some((c) => c.name === category) && <option value={category}>{category}</option>}
-              </select>
-              <select id="input-subcategory" value={subcategory} onChange={(e) => setSubcategory(e.target.value)} aria-label="Подкатегория" className={rowInput} disabled={!category}>
-                <option value="">подкатегория</option>
-                {(cats.find((c) => c.name === category)?.subs || []).map((x) => (
-                  <option key={x} value={x}>{x}</option>
-                ))}
-                {subcategory && !(cats.find((c) => c.name === category)?.subs || []).includes(subcategory) && <option value={subcategory}>{subcategory}</option>}
               </select>
               <input id="input-who" value={who} onChange={(e) => setWho(e.target.value)} onKeyDown={onEnter} list="reimb-names" placeholder="кто" aria-label="Кто потратил" className={rowInput} autoComplete="off" />
               <datalist id="reimb-names">
@@ -635,56 +642,27 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
                 ))}
               </datalist>
               <input id="input-title" ref={titleRef} value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={onEnter} placeholder="на что потратил" aria-label="На что потратил" className={`${rowInput} col-span-2 md:col-span-1`} autoComplete="off" />
-              <input id="input-amount" value={amount} onChange={(e) => setAmount(e.target.value)} onKeyDown={onEnter} inputMode="numeric" placeholder="сумма, ₸" aria-label="Сумма" className={`${rowInput} md:text-right`} />
-              <button id="btn-add-expense" onClick={() => addLine('expense')} disabled={busy} aria-label="Добавить расход" className="min-h-[42px] rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm font-bold flex items-center justify-center gap-1.5">
-                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-                <span className="md:hidden">Добавить</span>
+              <input id="input-amount" value={amount} onChange={(e) => setAmount(e.target.value)} onKeyDown={onEnter} inputMode="numeric" enterKeyHint="done" placeholder="сумма, ₸" aria-label="Сумма" className={`${rowInput} md:text-right`} />
+              {/* компьютер: корзинка очищает новую строку; телефон: кнопка появляется, когда строка заполнена */}
+              <button
+                id="btn-clear-row"
+                onClick={clearRow}
+                disabled={rowEmpty}
+                aria-label="Очистить строку"
+                className="hidden md:flex min-h-[42px] rounded-xl text-slate-400 hover:text-rose-600 disabled:opacity-30 items-center justify-center"
+              >
+                <Trash2 className="w-4 h-4" />
               </button>
-            </div>
-          )}
-
-          {sortedExpenses.length === 0 ? (
-            <p className="px-4 py-5 text-center text-sm text-slate-400">Расходов пока нет.</p>
-          ) : (
-            <div>
-              {sortedExpenses.map((l) => {
-                const bg = COLOR_BG[cats.find((c) => c.name === l.category)?.color || 'gray'] || COLOR_BG.gray;
-                const del = isDraft ? (
-                  <button onClick={() => removeLine(l)} disabled={busy} aria-label={`Удалить расход: ${l.title}`} className="w-7 h-7 justify-self-end rounded-lg text-slate-400 hover:text-rose-600 flex items-center justify-center">
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                ) : null;
-                return (
-                  <div key={l.id} data-expense-row className={`${bg} border-b border-white/70 text-xs`}>
-                    {/* компьютер: всё в одну строку, как в таблице */}
-                    <div className="hidden md:grid md:grid-cols-[128px_minmax(0,1.1fr)_minmax(0,1.2fr)_minmax(0,0.8fr)_minmax(0,1.6fr)_112px_40px] gap-x-2 px-3 py-2 items-center">
-                      <span className="text-slate-600 tabular-nums">{fullDate(l.date)}</span>
-                      <span className="font-bold text-slate-900 break-words">{l.category || '—'}</span>
-                      <span className="text-slate-800 break-words">{l.subcategory || ''}</span>
-                      <span className="font-semibold text-slate-900 break-words">{l.who}</span>
-                      <span className="text-slate-800 break-words">{l.title}</span>
-                      <span className="text-right font-black tabular-nums text-slate-900">{l.amount.toLocaleString('ru-RU')}</span>
-                      {del || <span />}
-                    </div>
-                    {/* телефон: две строки */}
-                    <div className="md:hidden px-3 py-2.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="min-w-0 text-[11px] text-slate-600">
-                          {shortDate(l.date)} · <b className="text-slate-900">{l.category || 'без категории'}</b>
-                          {l.subcategory ? ` › ${l.subcategory}` : ''}
-                        </span>
-                        <span className="shrink-0 font-black tabular-nums text-slate-900 text-sm">{money(l.amount)}</span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 mt-0.5">
-                        <span className="min-w-0 text-slate-800 break-words">
-                          <b>{l.who}</b> — {l.title}
-                        </span>
-                        {del}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
+              {rowComplete && (
+                <button
+                  id="btn-add-expense"
+                  onClick={() => addLine('expense')}
+                  disabled={busy}
+                  className="md:hidden min-h-[44px] rounded-xl bg-emerald-600 disabled:opacity-50 text-white text-sm font-bold flex items-center justify-center gap-1.5 col-span-2"
+                >
+                  {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />} Добавить строку
+                </button>
+              )}
             </div>
           )}
         </div>

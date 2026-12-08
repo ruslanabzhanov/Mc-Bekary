@@ -5404,20 +5404,20 @@ export function createApiApp() {
       const FILL: Record<string, string> = { orange: 'FFFFD6A5', yellow: 'FFFFF0B3', green: 'FFC9E7C9', blue: 'FFBFDDF2', pink: 'FFF2C8C2', indigo: 'FFD3DCF7', purple: 'FFE2D4F5', teal: 'FFC5E8E4', gray: 'FFE5E7EB' };
       const fillOf = (name: string) => FILL[cats.find((c) => c.name === name)?.color || 'gray'] || FILL.gray;
       const ws = wb.addWorksheet(`Возмещение ${await reimbNumber(id)}`, { pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
-      ws.addRow(['', '', '', reportDate]);
+      ws.addRow(['', '', '', '', reportDate]);
       const border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } } as const;
       lines
         .filter((l: any) => l.kind === 'expense')
         .forEach((l: any) => {
-          const r = ws.addRow([l.category || '', l.subcategory || '', l.who || '', l.title || '', Number(l.amount), short(l.line_date)]);
-          r.getCell(5).numFmt = '#,##0';
+          const r = ws.addRow([l.category || '', l.who || '', l.title || '', Number(l.amount), short(l.line_date)]);
+          r.getCell(4).numFmt = '#,##0';
           r.eachCell((c) => {
             c.border = border;
             c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillOf(l.category || '') } };
           });
         });
       ws.addRow([]);
-      const f = ws.addRow(['', '', '', reimbursementFormula(opening, totals)]);
+      const f = ws.addRow(['', '', reimbursementFormula(opening, totals)]);
       f.font = { bold: true };
       ws.addRow([]);
       const summary: [string, number][] = [
@@ -5440,7 +5440,7 @@ export function createApiApp() {
           r.getCell(4).numFmt = '#,##0';
         });
       }
-      [24, 30, 16, 44, 14, 11].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+      [26, 16, 46, 14, 11].forEach((w, i) => (ws.getColumn(i + 1).width = w));
 
       // Лист «По категориям»: сколько ушло на каждую категорию
       const byCat = new Map<string, number>();
