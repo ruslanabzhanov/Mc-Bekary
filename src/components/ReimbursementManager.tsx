@@ -178,6 +178,8 @@ interface EditorProps {
   onBack: () => void;
 }
 
+const shortDate = (iso: string) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(2, 4)}`;
+
 const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
   const [rm, setRm] = useState<Reimbursement | null>(null);
   const [lines, setLines] = useState<ReimbursementLine[]>([]);
@@ -189,6 +191,7 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
   const [showLog, setShowLog] = useState(false);
   const [confirm, setConfirm] = useState<'save' | 'cancel' | null>(null);
   const [openingInput, setOpeningInput] = useState('');
+  const [showOpening, setShowOpening] = useState(false);
 
   const [who, setWho] = useState(() => {
     try {
@@ -292,6 +295,7 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
       });
       setRm(d.reimbursement);
       setOpeningInput('');
+      setShowOpening(false);
     });
 
   const finish = () =>
@@ -354,146 +358,133 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
 
       {msg && <p className="rounded-xl bg-rose-50 border border-rose-200 text-rose-900 px-4 py-2.5 text-sm font-bold">{msg}</p>}
 
-      {/* Сверху: остаток с прошлого (сам подставляется) и рядом пополнение */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div className="bg-white rounded-2xl border border-slate-200 p-4" id="reimb-opening">
-          <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Остаток с прошлого</span>
-          <p className={`text-2xl font-black tabular-nums mt-1 ${rm.openingBalance < 0 ? 'text-rose-600' : 'text-slate-900'}`}>{money(rm.openingBalance)}</p>
-          <p className="text-[11px] text-slate-500 mt-1">
-            {prevNo ? `Подставлен из возмещения №${prevNo}` : isFirst && isDraft ? 'Первое возмещение: введите остаток вручную, если он есть' : 'Это первое возмещение'}
-          </p>
-          {isDraft && isFirst && (
-            <div className="flex gap-2 mt-2">
-              <input
-                value={openingInput}
-                onChange={(e) => setOpeningInput(e.target.value)}
-                inputMode="text"
-                placeholder="например −148415"
-                className={input}
-                aria-label="Остаток с прошлого"
-              />
-              <button onClick={saveOpening} disabled={busy || !openingInput.trim()} className="shrink-0 px-3 rounded-xl bg-slate-800 text-white text-xs font-bold disabled:opacity-40">
-                Задать
+      {/* Сверху коротко: остаток с прошлого и сколько получено ещё */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-3">
+        <div className="grid grid-cols-2 divide-x divide-slate-100">
+          <div className="pr-3 min-w-0" id="reimb-opening">
+            <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Остаток с прошлого</span>
+            <p className={`text-xl font-black tabular-nums mt-0.5 ${rm.openingBalance < 0 ? 'text-rose-600' : 'text-slate-900'}`}>{money(rm.openingBalance)}</p>
+            {prevNo ? (
+              <p className="text-[11px] text-slate-400 mt-0.5">из возмещения №{prevNo}</p>
+            ) : isDraft && isFirst ? (
+              <button onClick={() => setShowOpening((v) => !v)} className="mt-1 text-[11px] font-bold text-indigo-700 underline underline-offset-2">
+                {showOpening ? 'скрыть' : 'указать остаток'}
               </button>
-            </div>
-          )}
+            ) : (
+              <p className="text-[11px] text-slate-400 mt-0.5">первое возмещение</p>
+            )}
+          </div>
+          <div className="pl-3 min-w-0" id="reimb-topups">
+            <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Получено ещё</span>
+            <p className="text-xl font-black tabular-nums mt-0.5 text-emerald-700">{totals.topups ? `+${money(totals.topups)}` : money(0)}</p>
+            {isDraft && (
+              <button id="btn-add-topup" onClick={() => setShowTopup((v) => !v)} className="mt-1 text-[11px] font-bold text-emerald-700 underline underline-offset-2">
+                {showTopup ? 'скрыть' : '+ мне дали подотчёт'}
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="bg-white rounded-2xl border border-slate-200 p-4" id="reimb-topups">
-          <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Пополнение</span>
-          <p className="text-2xl font-black tabular-nums mt-1 text-emerald-700">{totals.topups ? `+${money(totals.topups)}` : money(0)}</p>
-          {topups.map((l) => (
-            <div key={l.id} className="flex items-center justify-between gap-2 mt-1.5 text-xs text-slate-600">
-              <span className="min-w-0 truncate">
-                {isoLong(l.date)}
-                {l.title && l.title !== 'Пополнение' ? ` · ${l.title}` : ''}
-              </span>
-              <span className="flex items-center gap-1 shrink-0 font-bold tabular-nums">
-                +{money(l.amount)}
-                {isDraft && (
-                  <button onClick={() => removeLine(l)} disabled={busy} aria-label="Удалить пополнение" className="w-8 h-8 rounded-lg border border-slate-200 text-slate-400 hover:text-rose-600 flex items-center justify-center">
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </span>
-            </div>
-          ))}
-          {isDraft && !showTopup && (
-            <button
-              id="btn-add-topup"
-              onClick={() => setShowTopup(true)}
-              className="mt-3 w-full min-h-[44px] rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5"
-            >
-              <Plus className="w-4 h-4" /> Мне дали ещё подотчёт
-            </button>
-          )}
-          {isDraft && showTopup && (
-            <div className="mt-3 space-y-2">
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className={label}>Сумма, ₸</label>
-                  <input value={topAmount} onChange={(e) => setTopAmount(e.target.value)} inputMode="numeric" placeholder="0" className={input} id="input-topup-amount" />
-                </div>
-                <div>
-                  <label className={label}>Дата</label>
-                  <input type="date" value={topDate} max={almatyToday()} onChange={(e) => setTopDate(e.target.value)} className={input} />
-                </div>
-              </div>
-              <div>
-                <label className={label}>Комментарий (необязательно)</label>
-                <input value={topNote} onChange={(e) => setTopNote(e.target.value)} placeholder="например: перевод от владельца" className={input} />
-              </div>
-              <div className="flex gap-2">
-                <button id="btn-save-topup" onClick={() => addLine('topup')} disabled={busy} className="flex-1 min-h-[46px] rounded-xl bg-emerald-600 text-white text-sm font-bold disabled:opacity-50">
-                  Добавить пополнение
-                </button>
-                <button onClick={() => setShowTopup(false)} className="min-h-[46px] px-3 rounded-xl border border-slate-300 bg-white text-sm font-bold">
-                  Отмена
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Расходы: форма сверху, список ниже */}
-      <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden" id="reimb-expenses">
-        <div className="px-4 py-3 border-b border-slate-100 flex items-center gap-2 text-slate-600">
-          <Wallet className="w-4 h-4" />
-          <h3 className="text-xs font-black uppercase tracking-wider">Расходы</h3>
-        </div>
-        {isDraft && (
-          <div className="p-4 space-y-2.5 bg-slate-50 border-b border-slate-100">
-            <div>
-              <label className={label}>Кто потратил</label>
-              <input id="input-who" value={who} onChange={(e) => setWho(e.target.value)} list="reimb-names" placeholder="имя" className={input} autoComplete="off" />
-              <datalist id="reimb-names">
-                {names.map((n) => (
-                  <option key={n} value={n} />
-                ))}
-              </datalist>
-            </div>
-            <div>
-              <label className={label}>Название расхода</label>
-              <input id="input-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="например: вода для кухни" className={input} autoComplete="off" />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className={label}>Сумма, ₸</label>
-                <input id="input-amount" value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="numeric" placeholder="0" className={input} />
-              </div>
-              <div>
-                <label className={label}>Дата</label>
-                <input type="date" value={date} max={almatyToday()} onChange={(e) => setDate(e.target.value)} className={input} />
-              </div>
-            </div>
-            <button id="btn-add-expense" onClick={() => addLine('expense')} disabled={busy} className="w-full min-h-[48px] rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm font-bold uppercase tracking-wider flex items-center justify-center gap-1.5">
-              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Добавить расход
+        {isDraft && isFirst && showOpening && (
+          <div className="flex gap-2 mt-3 pt-3 border-t border-slate-100">
+            <input
+              value={openingInput}
+              onChange={(e) => setOpeningInput(e.target.value)}
+              inputMode="text"
+              placeholder="остаток, например −148415"
+              className={input}
+              aria-label="Остаток с прошлого"
+            />
+            <button onClick={saveOpening} disabled={busy || !openingInput.trim()} className="shrink-0 px-4 rounded-xl bg-slate-800 text-white text-xs font-bold disabled:opacity-40">
+              Задать
             </button>
           </div>
         )}
-        {sortedExpenses.length === 0 ? (
-          <p className="px-4 py-6 text-center text-sm text-slate-400">Расходов пока нет.</p>
-        ) : (
-          <div className="divide-y divide-slate-100">
-            {sortedExpenses.map((l) => (
-              <div key={l.id} className="px-4 py-2.5 flex items-center gap-3">
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-bold text-slate-900 break-words">{l.title}</p>
-                  <p className="text-[11px] text-slate-500">
-                    {l.who} · {isoLong(l.date)}
-                  </p>
-                </div>
-                <span className="text-sm font-black tabular-nums text-slate-900 shrink-0">−{money(l.amount)}</span>
-                {isDraft && (
-                  <button onClick={() => removeLine(l)} disabled={busy} aria-label={`Удалить расход: ${l.title}`} className="w-9 h-9 shrink-0 rounded-lg border border-slate-200 text-slate-400 hover:text-rose-600 flex items-center justify-center">
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                )}
+
+        {topups.length > 0 && (
+          <div className="mt-3 pt-2 border-t border-slate-100 space-y-1">
+            {topups.map((l) => (
+              <div key={l.id} className="flex items-center justify-between gap-2 text-xs text-slate-600">
+                <span className="min-w-0 truncate">
+                  {shortDate(l.date)}
+                  {l.title && l.title !== 'Пополнение' ? ` · ${l.title}` : ' · пополнение'}
+                </span>
+                <span className="flex items-center gap-1 shrink-0 font-bold tabular-nums text-emerald-700">
+                  +{money(l.amount)}
+                  {isDraft && (
+                    <button onClick={() => removeLine(l)} disabled={busy} aria-label="Удалить пополнение" className="w-7 h-7 rounded-lg text-slate-300 hover:text-rose-600 flex items-center justify-center">
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </span>
               </div>
             ))}
           </div>
         )}
+
+        {isDraft && showTopup && (
+          <div className="mt-3 pt-3 border-t border-slate-100 grid grid-cols-[1fr_1fr] gap-2">
+            <input value={topAmount} onChange={(e) => setTopAmount(e.target.value)} inputMode="numeric" placeholder="сумма, ₸" className={input} id="input-topup-amount" aria-label="Сумма пополнения" />
+            <input type="date" value={topDate} max={almatyToday()} onChange={(e) => setTopDate(e.target.value)} className={input} aria-label="Дата пополнения" />
+            <input value={topNote} onChange={(e) => setTopNote(e.target.value)} placeholder="комментарий (необязательно)" className={`${input} col-span-2`} aria-label="Комментарий" />
+            <button id="btn-save-topup" onClick={() => addLine('topup')} disabled={busy} className="col-span-2 min-h-[46px] rounded-xl bg-emerald-600 text-white text-sm font-bold disabled:opacity-50">
+              Добавить пополнение
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Расходы: компактная форма и список в ряд (число, кто, на что, сумма) */}
+      <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden" id="reimb-expenses">
+        <div className="px-4 py-2.5 border-b border-slate-100 flex items-center gap-2 text-slate-600">
+          <Wallet className="w-4 h-4" />
+          <h3 className="text-xs font-black uppercase tracking-wider">Расходы</h3>
+        </div>
+        {isDraft && (
+          <div className="p-3 grid grid-cols-2 gap-2 bg-slate-50 border-b border-slate-100">
+            <input id="input-who" value={who} onChange={(e) => setWho(e.target.value)} list="reimb-names" placeholder="кто потратил" aria-label="Кто потратил" className={input} autoComplete="off" />
+            <input type="date" value={date} max={almatyToday()} onChange={(e) => setDate(e.target.value)} aria-label="Дата" className={input} />
+            <datalist id="reimb-names">
+              {names.map((n) => (
+                <option key={n} value={n} />
+              ))}
+            </datalist>
+            <input id="input-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="на что потратил" aria-label="На что потратил" className={`${input} col-span-2`} autoComplete="off" />
+            <input id="input-amount" value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="numeric" placeholder="сумма, ₸" aria-label="Сумма" className={input} />
+            <button id="btn-add-expense" onClick={() => addLine('expense')} disabled={busy} className="min-h-[46px] rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm font-bold flex items-center justify-center gap-1.5">
+              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Добавить
+            </button>
+          </div>
+        )}
+
+        <div id="reimb-expense-list">
+          <div className={`grid ${isDraft ? 'grid-cols-[54px_minmax(0,0.8fr)_minmax(0,1.7fr)_74px_28px]' : 'grid-cols-[54px_minmax(0,0.8fr)_minmax(0,1.7fr)_74px]'} gap-x-2 px-3 py-2 bg-slate-50 text-[9px] font-black uppercase tracking-wider text-slate-400 border-b border-slate-100`}>
+            <span>Число</span>
+            <span>Кто потратил</span>
+            <span>На что потратил</span>
+            <span className="text-right">Сумма</span>
+            {isDraft && <span />}
+          </div>
+          {sortedExpenses.length === 0 ? (
+            <p className="px-4 py-6 text-center text-sm text-slate-400">Расходов пока нет.</p>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {sortedExpenses.map((l) => (
+                <div key={l.id} data-expense-row className={`grid ${isDraft ? 'grid-cols-[54px_minmax(0,0.8fr)_minmax(0,1.7fr)_74px_28px]' : 'grid-cols-[54px_minmax(0,0.8fr)_minmax(0,1.7fr)_74px]'} gap-x-2 px-3 py-2.5 items-start text-xs`}>
+                  <span className="text-slate-500 tabular-nums">{shortDate(l.date)}</span>
+                  <span className="font-bold text-slate-800 break-words">{l.who}</span>
+                  <span className="text-slate-700 break-words">{l.title}</span>
+                  <span className="text-right font-black tabular-nums text-slate-900">{money(l.amount)}</span>
+                  {isDraft && (
+                    <button onClick={() => removeLine(l)} disabled={busy} aria-label={`Удалить расход: ${l.title}`} className="w-7 h-7 -mt-1 rounded-lg text-slate-300 hover:text-rose-600 flex items-center justify-center">
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
         <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between" id="reimb-expenses-total">
           <span className="text-xs font-black uppercase tracking-wider text-slate-500">Итого расходов</span>
           <span className="text-base font-black tabular-nums text-slate-900">{money(totals.expenses)}</span>
@@ -510,8 +501,8 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
           <span className={`text-3xl font-black tabular-nums ${totals.balance < 0 ? 'text-rose-600' : 'text-emerald-700'}`}>{money(totals.balance)}</span>
         </div>
         <p className="text-[11px] text-slate-600 mt-1.5">
-          {totals.balance < 0 ? 'Перерасход: ' : ''}
-          {isDraft ? 'Этот остаток станет «остатком с прошлого» в следующем возмещении после сохранения.' : 'Передан в следующее возмещение как остаток с прошлого.'}
+          {totals.balance < 0 ? 'Перерасход. ' : ''}
+          {isDraft ? 'Станет «остатком с прошлого» в следующем возмещении.' : 'Передан в следующее возмещение.'}
         </p>
       </div>
 
