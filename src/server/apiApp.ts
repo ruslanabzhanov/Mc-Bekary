@@ -5134,6 +5134,97 @@ export function createApiApp() {
     }
     return REIMB_DEFAULT_CATS;
   };
+
+  // Отчёт за период: все строки всех возмещений (и черновика) одним списком. Пополнения зелёные,
+  // расходы цветом категории, внизу подбивка. Остаток на начало = первый остаток + всё, что было до периода.
+  app.get('/api/reimbursements/report.xlsx', async (req, res) => {
+    if (!(await reimbAccess(req, res))) return;
+    try {
+      const from = String(req.query.from || '');
+      const to = String(req.query.to || '');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return res.status(400).json({ error: 'Укажите период: с какого и по какое число.' });
+      if (from > to) return res.status(400).json({ error: 'Дата «с» не может быть позже даты «по».' });
+      const [{ data: rms, error: rerr }, { data: allLines, error: lerr }] = await Promise.all([
+        supabase.from('reimbursements').select('id, opening_balance').order('id'),
+        supabase.from('reimbursement_lines').select('*').order('line_date').order('id'),
+      ]);
+      if (rerr) throw rerr;
+      if (lerr) throw lerr;
+      const numberOf = new Map<number, number>();
+      (rms || []).forEach((r: any, i: number) => numberOf.set(Number(r.id), i + 1));
+      const firstOpening = rms && rms.length ? Number(rms[0].opening_balance) || 0 : 0;
+      const day = (l: any) => String(l.line_date).slice(0, 10);
+      let start = firstOpening;
+      (allLines || []).filter((l: any) => day(l) < from).forEach((l: any) => (start += (l.kind === 'topup' ? 1 : -1) * Number(l.amount)));
+      const inPeriod = (allLines || []).filter((l: any) => day(l) >= from && day(l) <= to);
+      const topups = inPeriod.filter((l: any) => l.kind === 'topup').reduce((a: number, l: any) => a + Number(l.amount), 0);
+      const expensesSum = inPeriod.filter((l: any) => l.kind === 'expense').reduce((a: number, l: any) => a + Number(l.amount), 0);
+      const full = (iso: string) => iso.split('-').reverse().join('.');
+      const cats = await loadReimbCats();
+      const FILL: Record<string, string> = { orange: 'FFFFD6A5', yellow: 'FFFFF0B3', green: 'FFC9E7C9', blue: 'FFBFDDF2', pink: 'FFF2C8C2', indigo: 'FFD3DCF7', purple: 'FFE2D4F5', teal: 'FFC5E8E4', gray: 'FFE5E7EB' };
+      const fillOf = (name: string) => FILL[cats.find((c) => c.name === name)?.color || 'gray'] || FILL.gray;
+      const border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } } as const;
+      const wb = new ExcelJS.Workbook();
+      wb.creator = 'Master Bakery';
+      const ws = wb.addWorksheet('Отчёт', { pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
+      ws.addRow([`Отчёт о возмещениях: ${full(from)} – ${full(to)}`]).font = { bold: true, size: 13 };
+      ws.addRow([]);
+      const head = ws.addRow(['Дата', 'Возмещение', 'Категория', 'На что', 'Сумма']);
+      head.font = { bold: true };
+      head.eachCell((c) => { c.border = border; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3F4F6' } }; });
+      inPeriod.forEach((l: any) => {
+        const isTop = l.kind === 'topup';
+        const r = ws.addRow([full(day(l)), `№${numberOf.get(Number(l.reimbursement_id)) || ''}`, isTop ? 'Пополнение' : l.category || '', isTop ? (l.title && l.title !== 'Пополнение' ? l.title : 'Получено подотчётом') : l.title || '', Number(l.amount)]);
+        r.getCell(5).numFmt = isTop ? '+#,##0' : '#,##0';
+        r.eachCell((c) => {
+          c.border = border;
+          c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: isTop ? 'FF7FD39B' : fillOf(l.category || '') } };
+          if (isTop) c.font = { bold: true, color: { argb: 'FF0B4A2E' } };
+        });
+      });
+      if (!inPeriod.length) ws.addRow(['За этот период записей нет.']);
+      ws.addRow([]);
+      const summary: [string, number, string][] = [
+        ['Остаток на начало периода', start, '#,##0;[Red]-#,##0'],
+        ['Пополнения', topups, '+#,##0'],
+        ['Расходы', -expensesSum, '#,##0;[Red]-#,##0'],
+        ['Остаток на конец периода', start + topups - expensesSum, '#,##0;[Red]-#,##0'],
+      ];
+      summary.forEach(([label, value, fmt]) => {
+        const r = ws.addRow(['', '', '', label, value]);
+        r.font = { bold: true };
+        r.getCell(5).numFmt = fmt;
+      });
+      [12, 14, 28, 46, 16].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+      ws.views = [{ state: 'frozen', ySplit: 3 }];
+
+      const byCat = new Map<string, number>();
+      inPeriod.filter((l: any) => l.kind === 'expense').forEach((l: any) => byCat.set(l.category || 'Без категории', (byCat.get(l.category || 'Без категории') || 0) + Number(l.amount)));
+      if (byCat.size > 0) {
+        const ws2 = wb.addWorksheet('По категориям');
+        ws2.addRow(['Категория', 'Сумма, ₸', 'Доля']).font = { bold: true };
+        Array.from(byCat.entries()).sort((a, b) => b[1] - a[1]).forEach(([name, value]) => {
+          const r = ws2.addRow([name, value, expensesSum ? value / expensesSum : 0]);
+          r.getCell(2).numFmt = '#,##0';
+          r.getCell(3).numFmt = '0.0%';
+          r.eachCell((c) => (c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillOf(name) } }));
+        });
+        const tr = ws2.addRow(['Итого', expensesSum, 1]);
+        tr.font = { bold: true };
+        tr.getCell(2).numFmt = '#,##0';
+        tr.getCell(3).numFmt = '0%';
+        [34, 16, 10].forEach((w, i) => (ws2.getColumn(i + 1).width = w));
+      }
+      const buffer = await wb.xlsx.writeBuffer();
+      const fileName = `Отчёт о возмещениях ${full(from)} – ${full(to)}.xlsx`;
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="reimbursements-report.xlsx"; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+      res.send(Buffer.from(buffer as ArrayBuffer));
+    } catch (e) {
+      reimbFail(res, e, 'собрать отчёт');
+    }
+  });
+
   app.get('/api/reimbursements/categories', async (req, res) => {
     if (!(await reimbAccess(req, res))) return;
     try {
@@ -5224,7 +5315,7 @@ export function createApiApp() {
         }
         throw error;
       }
-      reimbLog(Number(created.id), 'create', `Открыто, остаток с прошлого ${opening}`, actor);
+      reimbLog(Number(created.id), 'create', `Открыто возмещение, остаток с прошлого ${opening.toLocaleString('ru-RU')} ₸`, actor);
       res.json({ reimbursement: reimbOut(created, [], await reimbNumber(Number(created.id))), existed: false });
     } catch (e) {
       reimbFail(res, e, 'открыть возмещение');
@@ -5249,7 +5340,7 @@ export function createApiApp() {
       const rounded = Math.round(value);
       const { error } = await supabase.from('reimbursements').update({ opening_balance: rounded }).eq('id', id).eq('status', 'draft');
       if (error) throw error;
-      reimbLog(id, 'opening', `Остаток с прошлого вручную: ${rounded}`, String(req.body?.actorName || ''));
+      reimbLog(id, 'opening', `Остаток с прошлого задан вручную: ${rounded.toLocaleString('ru-RU')} ₸`, String(req.body?.actorName || ''));
       const loaded = await reimbLoad(id);
       res.json({ reimbursement: reimbOut(loaded.row, loaded.lines, await reimbNumber(id)) });
     } catch (e) {
@@ -5276,21 +5367,20 @@ export function createApiApp() {
       if (kind === 'expense') {
         if (cleanCat.length < 2) return res.status(400).json({ error: 'Выберите категорию расхода' });
         if (cleanTitle.length < 2) return res.status(400).json({ error: 'Напишите, на что потрачено' });
-        if (cleanWho.length < 2) return res.status(400).json({ error: 'Укажите, кто потратил' });
       }
       const { row, lines } = await reimbLoad(id);
       if (!row) return res.status(404).json({ error: 'Возмещение не найдено' });
       if (row.status !== 'draft') return res.status(409).json({ error: 'Сохранённое возмещение изменить нельзя' });
       if (
         kind === 'expense' &&
-        lines.some((l: any) => l.kind === 'expense' && l.who === cleanWho && l.title === cleanTitle && Number(l.amount) === sum && String(l.line_date).slice(0, 10) === day)
+        lines.some((l: any) => l.kind === 'expense' && l.title === cleanTitle && Number(l.amount) === sum && String(l.line_date).slice(0, 10) === day && (l.category || '') === cleanCat)
       ) {
         return res.status(409).json({ error: 'Такой расход уже внесён: проверьте, не добавляли ли вы его раньше' });
       }
       const base = {
         reimbursement_id: id,
         kind,
-        who: kind === 'expense' ? cleanWho : null,
+        who: kind === 'expense' && cleanWho ? cleanWho : null,
         title: kind === 'topup' ? cleanTitle || 'Пополнение' : cleanTitle,
         amount: sum,
         line_date: day,
@@ -5310,7 +5400,7 @@ export function createApiApp() {
       }
       if (ins.error) throw ins.error;
       const data = ins.data;
-      reimbLog(id, kind === 'expense' ? 'add_expense' : 'add_topup', `${kind === 'expense' ? cleanWho + ': ' : ''}${cleanTitle || 'Пополнение'} — ${sum}`, String(actorName || ''));
+      reimbLog(id, kind === 'expense' ? 'add_expense' : 'add_topup', kind === 'expense' ? `Добавлена строка «${cleanTitle}», ${sum.toLocaleString('ru-RU')} ₸, ${cleanCat}` : `Добавлено пополнение ${sum.toLocaleString('ru-RU')} ₸${cleanTitle && cleanTitle !== 'Пополнение' ? ` («${cleanTitle}»)` : ''}`, String(actorName || ''));
       res.json({ line: reimbLineOut(data), ...(warning ? { warning } : {}) });
     } catch (e) {
       reimbFail(res, e, 'добавить строку');
@@ -5330,7 +5420,7 @@ export function createApiApp() {
       if (!line) return res.status(404).json({ error: 'Строка не найдена' });
       const { error } = await supabase.from('reimbursement_lines').delete().eq('id', lineId).eq('reimbursement_id', id);
       if (error) throw error;
-      reimbLog(id, 'delete_line', `${line.kind === 'expense' ? (line.who || '') + ': ' : ''}${line.title} — ${line.amount}`, String(req.body?.actorName || req.query?.actorName || ''));
+      reimbLog(id, 'delete_line', line.kind === 'expense' ? `Удалена строка «${line.title}», ${Number(line.amount).toLocaleString('ru-RU')} ₸${line.category ? ', ' + line.category : ''}` : `Удалено пополнение ${Number(line.amount).toLocaleString('ru-RU')} ₸`, String(req.body?.actorName || req.query?.actorName || ''));
       res.json({ success: true });
     } catch (e) {
       reimbFail(res, e, 'удалить строку');
@@ -5357,7 +5447,7 @@ export function createApiApp() {
         .maybeSingle();
       if (error) throw error;
       if (!data) return res.status(409).json({ error: 'Это возмещение уже сохранено' });
-      reimbLog(id, 'save', `Сохранено, остаток ${totals.balance}`, String(req.body?.actorName || ''));
+      reimbLog(id, 'save', `Возмещение сохранено, остаток ${totals.balance.toLocaleString('ru-RU')} ₸`, String(req.body?.actorName || ''));
       res.json({ reimbursement: reimbOut(data, lines, await reimbNumber(id)) });
     } catch (e) {
       reimbFail(res, e, 'сохранить возмещение');
@@ -5404,20 +5494,20 @@ export function createApiApp() {
       const FILL: Record<string, string> = { orange: 'FFFFD6A5', yellow: 'FFFFF0B3', green: 'FFC9E7C9', blue: 'FFBFDDF2', pink: 'FFF2C8C2', indigo: 'FFD3DCF7', purple: 'FFE2D4F5', teal: 'FFC5E8E4', gray: 'FFE5E7EB' };
       const fillOf = (name: string) => FILL[cats.find((c) => c.name === name)?.color || 'gray'] || FILL.gray;
       const ws = wb.addWorksheet(`Возмещение ${await reimbNumber(id)}`, { pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
-      ws.addRow(['', '', '', '', reportDate]);
+      ws.addRow(['', '', '', reportDate]);
       const border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } } as const;
       lines
         .filter((l: any) => l.kind === 'expense')
         .forEach((l: any) => {
-          const r = ws.addRow([l.category || '', l.who || '', l.title || '', Number(l.amount), short(l.line_date)]);
-          r.getCell(4).numFmt = '#,##0';
+          const r = ws.addRow([l.category || '', l.title || '', Number(l.amount), short(l.line_date)]);
+          r.getCell(3).numFmt = '#,##0';
           r.eachCell((c) => {
             c.border = border;
             c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillOf(l.category || '') } };
           });
         });
       ws.addRow([]);
-      const f = ws.addRow(['', '', reimbursementFormula(opening, totals)]);
+      const f = ws.addRow(['', reimbursementFormula(opening, totals)]);
       f.font = { bold: true };
       ws.addRow([]);
       const summary: [string, number][] = [
@@ -5427,20 +5517,20 @@ export function createApiApp() {
         ['Остаток', totals.balance],
       ];
       summary.forEach(([label, value], i) => {
-        const r = ws.addRow(['', '', label, value]);
-        r.getCell(4).numFmt = '#,##0;[Red]-#,##0';
+        const r = ws.addRow(['', label, value]);
+        r.getCell(3).numFmt = '#,##0;[Red]-#,##0';
         if (i === summary.length - 1) r.font = { bold: true };
       });
       const tops = lines.filter((l: any) => l.kind === 'topup');
       if (tops.length) {
         ws.addRow([]);
-        ws.addRow(['', '', 'Пополнения']).font = { bold: true };
+        ws.addRow(['', 'Пополнения']).font = { bold: true };
         tops.forEach((l: any) => {
-          const r = ws.addRow(['', '', l.title || 'Пополнение', Number(l.amount), short(l.line_date)]);
-          r.getCell(4).numFmt = '#,##0';
+          const r = ws.addRow(['', l.title || 'Пополнение', Number(l.amount), short(l.line_date)]);
+          r.getCell(3).numFmt = '#,##0';
         });
       }
-      [26, 16, 46, 14, 11].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+      [26, 52, 14, 11].forEach((w, i) => (ws.getColumn(i + 1).width = w));
 
       // Лист «По категориям»: сколько ушло на каждую категорию
       const byCat = new Map<string, number>();
