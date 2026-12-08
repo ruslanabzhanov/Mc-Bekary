@@ -13,6 +13,8 @@ export interface ReimbursementLine {
   amount: number; // тенге, целое, больше нуля
   date: string; // YYYY-MM-DD
   createdBy?: string;
+  category?: string; // категория расхода: ФОТ, Ремонтные работы…
+  subcategory?: string; // подкатегория: Премии, Электроэнергия…
 }
 
 export interface ReimbursementTotals {

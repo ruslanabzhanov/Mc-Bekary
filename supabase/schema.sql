@@ -415,3 +415,7 @@ create table if not exists staff_archive (
 alter table staff_archive enable row level security;
 alter table shifts drop constraint if exists shifts_staff_id_fkey;
 alter table advance_requests drop constraint if exists advance_requests_staff_id_fkey;
+
+-- Категория и подкатегория расхода в возмещении (ФОТ, Ремонтные работы, …).
+alter table reimbursement_lines add column if not exists category text;
+alter table reimbursement_lines add column if not exists subcategory text;
