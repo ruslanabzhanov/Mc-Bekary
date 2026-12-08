@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, ChevronLeft, ChevronRight, Trash2, FileSpreadsheet, Loader2, Wallet, History, CheckCircle2 } from 'lucide-react';
 import { useTelegramBackButton } from '../hooks/useTelegramBackButton';
 import {
@@ -179,6 +179,7 @@ interface EditorProps {
 }
 
 const shortDate = (iso: string) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(2, 4)}`;
+const fullDate = (iso: string) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}`;
 
 const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
   const [rm, setRm] = useState<Reimbursement | null>(null);
@@ -201,6 +202,7 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
     }
   });
   const [title, setTitle] = useState('');
+  const titleRef = useRef<HTMLInputElement>(null);
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(almatyToday());
   const [topAmount, setTopAmount] = useState('');
@@ -274,6 +276,8 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
         }
         setTitle('');
         setAmount('');
+        // Расходов за раз 5–15: на компьютере курсор сразу возвращается в «на что потратил».
+        if (window.matchMedia?.('(pointer: fine)').matches) setTimeout(() => titleRef.current?.focus(), 0);
       } else {
         setTopAmount('');
         setTopNote('');
@@ -341,6 +345,13 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
   const input =
     'w-full px-3 min-h-[46px] text-base border border-slate-300 rounded-xl bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500';
   const label = 'block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1';
+  const rowInput = 'w-full min-w-0 px-2.5 min-h-[42px] text-sm border border-slate-300 rounded-xl bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500';
+  const onEnter = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' && !busy) {
+      e.preventDefault();
+      addLine('expense');
+    }
+  };
 
   return (
     <div className="max-w-2xl mx-auto space-y-3 pb-24">
@@ -434,51 +445,57 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
         )}
       </div>
 
-      {/* Расходы: компактная форма и список в ряд (число, кто, на что, сумма) */}
+      {/* Расходы: строка ввода в один ряд, под ней список в тех же колонках */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden" id="reimb-expenses">
         <div className="px-4 py-2.5 border-b border-slate-100 flex items-center gap-2 text-slate-600">
           <Wallet className="w-4 h-4" />
           <h3 className="text-xs font-black uppercase tracking-wider">Расходы</h3>
+          {isDraft && <span className="ml-auto text-[10px] text-slate-400 hidden sm:inline">заполните строку и нажмите Enter</span>}
         </div>
-        {isDraft && (
-          <div className="p-3 grid grid-cols-2 gap-2 bg-slate-50 border-b border-slate-100">
-            <input id="input-who" value={who} onChange={(e) => setWho(e.target.value)} list="reimb-names" placeholder="кто потратил" aria-label="Кто потратил" className={input} autoComplete="off" />
-            <input type="date" value={date} max={almatyToday()} onChange={(e) => setDate(e.target.value)} aria-label="Дата" className={input} />
-            <datalist id="reimb-names">
-              {names.map((n) => (
-                <option key={n} value={n} />
-              ))}
-            </datalist>
-            <input id="input-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="на что потратил" aria-label="На что потратил" className={`${input} col-span-2`} autoComplete="off" />
-            <input id="input-amount" value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="numeric" placeholder="сумма, ₸" aria-label="Сумма" className={input} />
-            <button id="btn-add-expense" onClick={() => addLine('expense')} disabled={busy} className="min-h-[46px] rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm font-bold flex items-center justify-center gap-1.5">
-              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Добавить
-            </button>
-          </div>
-        )}
 
-        <div id="reimb-expense-list">
-          <div className={`grid ${isDraft ? 'grid-cols-[54px_minmax(0,0.8fr)_minmax(0,1.7fr)_74px_28px]' : 'grid-cols-[54px_minmax(0,0.8fr)_minmax(0,1.7fr)_74px]'} gap-x-2 px-3 py-2 bg-slate-50 text-[9px] font-black uppercase tracking-wider text-slate-400 border-b border-slate-100`}>
+        <div id="reimb-expense-list" className="flex flex-col">
+          <div className="grid grid-cols-[54px_minmax(0,0.8fr)_minmax(0,1.7fr)_74px_28px] sm:grid-cols-[120px_minmax(120px,0.9fr)_minmax(0,1.6fr)_104px_40px] gap-x-2 px-3 py-2 bg-slate-50 text-[9px] font-black uppercase tracking-wider text-slate-400 border-b border-slate-100">
             <span>Число</span>
             <span>Кто потратил</span>
             <span>На что потратил</span>
             <span className="text-right">Сумма</span>
-            {isDraft && <span />}
+            <span />
           </div>
+
+          {isDraft && (
+            <div id="reimb-add-row" className="order-first sm:order-none grid grid-cols-2 sm:grid-cols-[120px_minmax(120px,0.9fr)_minmax(0,1.6fr)_104px_40px] gap-2 px-3 py-2.5 bg-indigo-50/50 border-b border-indigo-100">
+              <input type="date" value={date} max={almatyToday()} onChange={(e) => setDate(e.target.value)} onKeyDown={onEnter} aria-label="Число" className={rowInput} />
+              <input id="input-who" value={who} onChange={(e) => setWho(e.target.value)} onKeyDown={onEnter} list="reimb-names" placeholder="кто потратил" aria-label="Кто потратил" className={rowInput} autoComplete="off" />
+              <datalist id="reimb-names">
+                {names.map((n) => (
+                  <option key={n} value={n} />
+                ))}
+              </datalist>
+              <input id="input-title" ref={titleRef} value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={onEnter} placeholder="на что потратил" aria-label="На что потратил" className={`${rowInput} col-span-2 sm:col-span-1`} autoComplete="off" />
+              <input id="input-amount" value={amount} onChange={(e) => setAmount(e.target.value)} onKeyDown={onEnter} inputMode="numeric" placeholder="сумма, ₸" aria-label="Сумма" className={`${rowInput} sm:text-right`} />
+              <button id="btn-add-expense" onClick={() => addLine('expense')} disabled={busy} aria-label="Добавить расход" className="min-h-[42px] rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm font-bold flex items-center justify-center gap-1.5">
+                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                <span className="sm:hidden">Добавить</span>
+              </button>
+            </div>
+          )}
+
           {sortedExpenses.length === 0 ? (
-            <p className="px-4 py-6 text-center text-sm text-slate-400">Расходов пока нет.</p>
+            <p className="px-4 py-5 text-center text-sm text-slate-400">Расходов пока нет.</p>
           ) : (
             <div className="divide-y divide-slate-100">
               {sortedExpenses.map((l) => (
-                <div key={l.id} data-expense-row className={`grid ${isDraft ? 'grid-cols-[54px_minmax(0,0.8fr)_minmax(0,1.7fr)_74px_28px]' : 'grid-cols-[54px_minmax(0,0.8fr)_minmax(0,1.7fr)_74px]'} gap-x-2 px-3 py-2.5 items-start text-xs`}>
-                  <span className="text-slate-500 tabular-nums">{shortDate(l.date)}</span>
+                <div key={l.id} data-expense-row className="grid grid-cols-[54px_minmax(0,0.8fr)_minmax(0,1.7fr)_74px_28px] sm:grid-cols-[120px_minmax(120px,0.9fr)_minmax(0,1.6fr)_104px_40px] gap-x-2 px-3 py-2 items-center text-xs">
+                  <span className="text-slate-500 tabular-nums"><span className="sm:hidden">{shortDate(l.date)}</span><span className="hidden sm:inline">{fullDate(l.date)}</span></span>
                   <span className="font-bold text-slate-800 break-words">{l.who}</span>
                   <span className="text-slate-700 break-words">{l.title}</span>
                   <span className="text-right font-black tabular-nums text-slate-900">{money(l.amount)}</span>
-                  {isDraft && (
-                    <button onClick={() => removeLine(l)} disabled={busy} aria-label={`Удалить расход: ${l.title}`} className="w-7 h-7 -mt-1 rounded-lg text-slate-300 hover:text-rose-600 flex items-center justify-center">
+                  {isDraft ? (
+                    <button onClick={() => removeLine(l)} disabled={busy} aria-label={`Удалить расход: ${l.title}`} className="w-7 h-7 justify-self-end rounded-lg text-slate-300 hover:text-rose-600 flex items-center justify-center">
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
+                  ) : (
+                    <span />
                   )}
                 </div>
               ))}
