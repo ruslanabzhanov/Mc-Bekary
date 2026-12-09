@@ -5093,6 +5093,36 @@ export function createApiApp() {
     return { row, lines: lines || [] };
   };
 
+  // Правка сохранённого возмещения меняет его остаток, а он — «остаток с прошлого» следующих. Пересчитываем всю цепочку по порядку:
+  // у каждого следующего возмещения начало = конец предыдущего, у сохранённых конец пересчитывается заново. Самый первый остаток (ручной) не трогаем.
+  const reimbRecalcChain = async () => {
+    const [{ data: rms, error: e1 }, { data: ls, error: e2 }] = await Promise.all([
+      supabase.from('reimbursements').select('*').order('id'),
+      supabase.from('reimbursement_lines').select('reimbursement_id, kind, amount'),
+    ]);
+    if (e1) throw e1;
+    if (e2) throw e2;
+    const by = new Map<number, any[]>();
+    (ls || []).forEach((l: any) => by.set(Number(l.reimbursement_id), [...(by.get(Number(l.reimbursement_id)) || []), l]));
+    let prevClosing: number | null = null;
+    for (const r of rms || []) {
+      const lines = by.get(Number(r.id)) || [];
+      let opening = Number(r.opening_balance) || 0;
+      const patch: Record<string, any> = {};
+      if (prevClosing !== null && opening !== prevClosing) {
+        opening = prevClosing;
+        patch.opening_balance = opening;
+      }
+      const closing = computeReimbursementTotals(opening, lines).balance;
+      if (r.status === 'saved' && Number(r.closing_balance) !== closing) patch.closing_balance = closing;
+      if (Object.keys(patch).length) {
+        const { error } = await supabase.from('reimbursements').update(patch).eq('id', r.id);
+        if (error) throw error;
+      }
+      prevClosing = closing;
+    }
+  };
+
   app.get('/api/reimbursements', async (req, res) => {
     if (!(await reimbAccess(req, res))) return;
     try {
@@ -5369,7 +5399,7 @@ export function createApiApp() {
       }
       const { row, lines } = await reimbLoad(id);
       if (!row) return res.status(404).json({ error: 'Возмещение не найдено' });
-      if (row.status !== 'draft') return res.status(409).json({ error: 'Сохранённое возмещение изменить нельзя' });
+      if (row.status !== 'draft' && req.body?.editSaved !== true) return res.status(409).json({ error: 'Сохранённое возмещение изменить нельзя' });
       if (
         kind === 'expense' &&
         lines.some((l: any) => l.kind === 'expense' && l.title === cleanTitle && Number(l.amount) === sum && String(l.line_date).slice(0, 10) === day && (l.category || '') === cleanCat)
@@ -5400,9 +5430,60 @@ export function createApiApp() {
       if (ins.error) throw ins.error;
       const data = ins.data;
       reimbLog(id, kind === 'expense' ? 'add_expense' : 'add_topup', kind === 'expense' ? `Добавлена строка «${cleanTitle}», ${sum.toLocaleString('ru-RU')} ₸${cleanCat ? ', ' + cleanCat : ', без категории'}` : `Добавлено пополнение ${sum.toLocaleString('ru-RU')} ₸${cleanTitle && cleanTitle !== 'Пополнение' ? ` («${cleanTitle}»)` : ''}`, String(actorName || ''));
+      if (row.status === 'saved') {
+        await reimbRecalcChain();
+        reimbLog(id, 'edit_saved', 'Правка сохранённого возмещения: остаток пересчитан', String(actorName || ''));
+      }
       res.json({ line: reimbLineOut(data), ...(warning ? { warning } : {}) });
     } catch (e) {
       reimbFail(res, e, 'добавить строку');
+    }
+  });
+
+  app.patch('/api/reimbursements/:id/lines/:lineId', async (req, res) => {
+    if (!(await reimbAccess(req, res))) return;
+    try {
+      const id = parseInt(req.params.id, 10);
+      const lineId = parseInt(req.params.lineId, 10);
+      if (!Number.isFinite(id) || !Number.isFinite(lineId)) return res.status(400).json({ error: 'bad id' });
+      const { row, lines } = await reimbLoad(id);
+      if (!row) return res.status(404).json({ error: 'Возмещение не найдено' });
+      if (row.status !== 'draft' && req.body?.editSaved !== true) return res.status(409).json({ error: 'Чтобы править сохранённое возмещение, нажмите «Редактировать».' });
+      const line = lines.find((l: any) => Number(l.id) === lineId);
+      if (!line) return res.status(404).json({ error: 'Строка не найдена' });
+      const b = req.body || {};
+      const patch: Record<string, any> = {};
+      const changes: string[] = [];
+      const fmt = (n: number) => Number(n).toLocaleString('ru-RU') + ' ₸';
+      if (b.amount !== undefined) {
+        const sum = Math.round(Number(b.amount));
+        if (!Number.isFinite(sum) || sum <= 0 || sum > 1e9) return res.status(400).json({ error: 'Сумма должна быть больше нуля' });
+        if (sum !== Number(line.amount)) { patch.amount = sum; changes.push(`сумма ${fmt(line.amount)} → ${fmt(sum)}`); }
+      }
+      if (b.date !== undefined) {
+        const day = String(b.date || '');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return res.status(400).json({ error: 'Укажите дату' });
+        if (day > almatyToday()) return res.status(400).json({ error: 'Дата не может быть в будущем' });
+        if (day !== String(line.line_date).slice(0, 10)) { patch.line_date = day; changes.push(`дата ${String(line.line_date).slice(0, 10).split('-').reverse().join('.')} → ${day.split('-').reverse().join('.')}`); }
+      }
+      if (b.title !== undefined) {
+        const t = String(b.title || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+        if (line.kind === 'expense' && t.length < 2) return res.status(400).json({ error: 'Напишите, на что потрачено' });
+        if (t !== (line.title || '')) { patch.title = t || (line.kind === 'topup' ? 'Пополнение' : ''); changes.push(`название «${line.title || '—'}» → «${t || '—'}»`); }
+      }
+      if (b.category !== undefined && line.kind === 'expense') {
+        const c = String(b.category || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+        if (c !== (line.category || '')) { patch.category = c || null; changes.push(`категория ${line.category || 'без категории'} → ${c || 'без категории'}`); }
+      }
+      if (!Object.keys(patch).length) return res.json({ line: reimbLineOut(line), unchanged: true });
+      const { data, error } = await supabase.from('reimbursement_lines').update(patch).eq('id', lineId).eq('reimbursement_id', id).select().single();
+      if (error) throw error;
+      const actor = String(b.actorName || '');
+      reimbLog(id, 'edit_line', `Изменена строка «${line.title || 'Пополнение'}»: ${changes.join('; ')}${row.status === 'saved' ? ' (после сохранения)' : ''}`, actor);
+      if (row.status === 'saved' && (patch.amount !== undefined || patch.line_date !== undefined)) await reimbRecalcChain();
+      res.json({ line: reimbLineOut(data) });
+    } catch (e) {
+      reimbFail(res, e, 'изменить строку');
     }
   });
 
@@ -5414,12 +5495,16 @@ export function createApiApp() {
       if (!Number.isFinite(id) || !Number.isFinite(lineId)) return res.status(400).json({ error: 'bad id' });
       const { row, lines } = await reimbLoad(id);
       if (!row) return res.status(404).json({ error: 'Возмещение не найдено' });
-      if (row.status !== 'draft') return res.status(409).json({ error: 'Сохранённое возмещение изменить нельзя' });
+      if (row.status !== 'draft' && req.body?.editSaved !== true && req.query?.editSaved !== '1') return res.status(409).json({ error: 'Сохранённое возмещение изменить нельзя' });
       const line = lines.find((l: any) => Number(l.id) === lineId);
       if (!line) return res.status(404).json({ error: 'Строка не найдена' });
       const { error } = await supabase.from('reimbursement_lines').delete().eq('id', lineId).eq('reimbursement_id', id);
       if (error) throw error;
       reimbLog(id, 'delete_line', line.kind === 'expense' ? `Удалена строка «${line.title}», ${Number(line.amount).toLocaleString('ru-RU')} ₸${line.category ? ', ' + line.category : ''}` : `Удалено пополнение ${Number(line.amount).toLocaleString('ru-RU')} ₸`, String(req.body?.actorName || req.query?.actorName || ''));
+      if (row.status === 'saved') {
+        await reimbRecalcChain();
+        reimbLog(id, 'edit_saved', 'Правка сохранённого возмещения: остаток пересчитан', String(req.body?.actorName || req.query?.actorName || ''));
+      }
       res.json({ success: true });
     } catch (e) {
       reimbFail(res, e, 'удалить строку');

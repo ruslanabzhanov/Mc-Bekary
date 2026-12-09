@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, ChevronLeft, ChevronRight, Trash2, FileSpreadsheet, Loader2, Wallet, History, CheckCircle2, Settings, X } from 'lucide-react';
+import { Pencil, Plus, ChevronLeft, ChevronRight, Trash2, FileSpreadsheet, Loader2, Wallet, History, CheckCircle2, Settings, X } from 'lucide-react';
 import { useTelegramBackButton } from '../hooks/useTelegramBackButton';
 import {
   Reimbursement, ReimbursementLine, ReimbursementLogEntry, computeReimbursementTotals,
@@ -339,6 +339,80 @@ const BlankRow: React.FC<BlankRowProps> = ({ index, value, onChange, cats, defau
   );
 };
 
+interface EditableRowProps {
+  line: ReimbursementLine;
+  cats: Cat[];
+  busy: boolean;
+  onPatch: (l: ReimbursementLine, patch: { category?: string; title?: string; amount?: number; date?: string }) => Promise<boolean>;
+  onDelete: (l: ReimbursementLine) => void;
+}
+
+// Строка сохранённого возмещения в режиме правки: меняете поле, и при уходе из строки (или выборе категории) оно сохраняется.
+const EditableRow: React.FC<EditableRowProps> = ({ line, cats, busy, onPatch, onDelete }) => {
+  const [date, setDate] = useState(line.date);
+  const [category, setCategory] = useState(line.category || '');
+  const [title, setTitle] = useState(line.title);
+  const [amount, setAmount] = useState(String(line.amount));
+  useEffect(() => {
+    setDate(line.date);
+    setCategory(line.category || '');
+    setTitle(line.title);
+    setAmount(String(line.amount));
+  }, [line.date, line.category, line.title, line.amount]);
+  const rowInput = 'w-full min-w-0 px-2.5 min-h-[40px] text-sm border border-slate-300/80 rounded-xl bg-white/90 text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500';
+  const bg = COLOR_BG[cats.find((c) => c.name === category)?.color || 'gray'] || COLOR_BG.gray;
+  const revert = () => {
+    setDate(line.date);
+    setCategory(line.category || '');
+    setTitle(line.title);
+    setAmount(String(line.amount));
+  };
+  const save = async (over?: { category?: string }) => {
+    const next = { category: over?.category ?? category, title: title.trim(), amount: Number(amount.replace(/\s/g, '').replace(',', '.')), date };
+    if (next.title.length < 2 || !(next.amount > 0) || !next.date) return revert();
+    const patch: { category?: string; title?: string; amount?: number; date?: string } = {};
+    if (next.category !== (line.category || '')) patch.category = next.category;
+    if (next.title !== line.title) patch.title = next.title;
+    if (next.amount !== line.amount) patch.amount = next.amount;
+    if (next.date !== line.date) patch.date = next.date;
+    if (!Object.keys(patch).length) return;
+    if (!(await onPatch(line, patch))) revert();
+  };
+  return (
+    <div
+      data-expense-row
+      data-editable-row
+      onBlur={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        save();
+      }}
+      className={`${bg} border-b border-white/70 grid grid-cols-2 md:grid-cols-[128px_minmax(0,1.2fr)_minmax(0,2.4fr)_112px_40px] gap-2 px-3 py-2`}
+    >
+      <input type="date" value={date} max={almatyToday()} onChange={(e) => setDate(e.target.value)} aria-label="Число" className={rowInput} />
+      <select
+        value={category}
+        onChange={(e) => {
+          setCategory(e.target.value);
+          save({ category: e.target.value });
+        }}
+        aria-label="Категория"
+        className={rowInput}
+      >
+        <option value="">без категории</option>
+        {cats.map((c) => (
+          <option key={c.name} value={c.name}>{c.name}</option>
+        ))}
+        {category && !cats.some((c) => c.name === category) && <option value={category}>{category}</option>}
+      </select>
+      <input value={title} onChange={(e) => setTitle(e.target.value)} aria-label="На что потратил" className={`${rowInput} col-span-2 md:col-span-1`} autoComplete="off" />
+      <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="numeric" aria-label="Сумма" className={`${rowInput} md:text-right`} />
+      <button onClick={() => onDelete(line)} disabled={busy} aria-label={`Удалить строку: ${line.title}`} className="min-h-[40px] rounded-xl text-slate-500 hover:text-rose-600 hover:bg-white/70 flex items-center justify-center justify-self-end md:justify-self-stretch">
+        <Trash2 className="w-4 h-4" />
+      </button>
+    </div>
+  );
+};
+
 // Отчёт за период одним Excel-списком: расходы цветом категории, пополнения зелёные, внизу подбивка.
 const monthStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), 1);
 const isoDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -421,6 +495,7 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
   const [extraBlocks, setExtraBlocks] = useState(0);
   const [removedBlanks, setRemovedBlanks] = useState(0);
   const [saveMsg, setSaveMsg] = useState('');
+  const [editing, setEditing] = useState(false);
   const lastErr = useRef('');
   const [rowDrafts, setRowDrafts] = useState<RowDraft[]>(() => {
     try {
@@ -490,6 +565,8 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
   }, [load]);
 
   const isDraft = rm?.status === 'draft';
+  // Можно вносить и править строки: пока это черновик или включён режим правки сохранённого.
+  const canEdit = isDraft || editing;
   const baseTotals = useMemo(() => computeReimbursementTotals(rm?.openingBalance || 0, lines), [rm?.openingBalance, lines]);
   // Сумма строк, которые вы вносите прямо сейчас: остаток считается сразу, не дожидаясь, пока строка добавится.
   const rowAmount = (r?: RowDraft) => {
@@ -530,8 +607,9 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
     setBusy(true);
     setMsg('');
     try {
-      const d = await api<{ line: ReimbursementLine; warning?: string }>(`/${id}/lines`, { method: 'POST', body: { kind: 'expense', ...row } });
+      const d = await api<{ line: ReimbursementLine; warning?: string }>(`/${id}/lines`, { method: 'POST', body: { kind: 'expense', ...row, editSaved: !isDraft } });
       setLines((prev) => [...prev, d.line]);
+      if (!isDraft) load();
       if (d.warning === 'no_category_columns') setMsg('Расход добавлен, но категория не сохранилась: в базе ещё нет колонок для категорий (нужно выполнить SQL).');
       writeLs(CAT_KEY, row.category);
       setLastCat(row.category);
@@ -546,11 +624,29 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
     }
   };
 
+  // Правка поля уже внесённой строки (категория, название, сумма, дата).
+  const patchLine = async (l: ReimbursementLine, patch: { category?: string; title?: string; amount?: number; date?: string }): Promise<boolean> => {
+    setBusy(true);
+    setMsg('');
+    try {
+      const d = await api<{ line: ReimbursementLine }>(`/${id}/lines/${l.id}`, { method: 'PATCH', body: { ...patch, editSaved: !isDraft } });
+      setLines((prev) => prev.map((x) => (x.id === l.id ? d.line : x)));
+      await load();
+      return true;
+    } catch (e: any) {
+      setMsg(e.message);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const addTopup = () =>
     run(async () => {
-      const body = { kind: 'topup', title: topNote, amount: Number(topAmount.replace(/\s/g, '').replace(',', '.')), date: topDate };
+      const body = { kind: 'topup', title: topNote, amount: Number(topAmount.replace(/\s/g, '').replace(',', '.')), date: topDate, editSaved: !isDraft };
       const d = await api<{ line: ReimbursementLine }>(`/${id}/lines`, { method: 'POST', body });
       setLines((prev) => [...prev, d.line]);
+      if (!isDraft) load();
       setTopAmount('');
       setTopNote('');
       setShowTopup(false);
@@ -558,8 +654,9 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
 
   const removeLine = (l: ReimbursementLine) =>
     run(async () => {
-      await api(`/${id}/lines/${l.id}`, { method: 'DELETE', body: {} });
+      await api(`/${id}/lines/${l.id}`, { method: 'DELETE', body: { editSaved: !isDraft } });
       setLines((prev) => prev.filter((x) => x.id !== l.id));
+      if (!isDraft) await load();
     });
 
   const saveOpening = () =>
@@ -679,6 +776,32 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
         </div>
       </div>
 
+      {!isDraft && !editing && (
+        <button
+          id="btn-edit-saved"
+          onClick={() => setEditing(true)}
+          className="w-full min-h-[46px] rounded-xl border-2 border-amber-400 bg-amber-50 text-amber-950 text-sm font-black uppercase tracking-wider flex items-center justify-center gap-2 hover:bg-amber-100"
+        >
+          <Pencil className="w-4 h-4" /> Редактировать возмещение
+        </button>
+      )}
+      {!isDraft && editing && (
+        <div id="reimb-edit-banner" className="rounded-xl bg-amber-100 border border-amber-300 text-amber-950 px-4 py-3 space-y-2">
+          <p className="text-xs font-bold">
+            Режим правки. Меняйте категорию, название, сумму или дату прямо в строке, можно удалять и добавлять строки. Если меняется сумма, остаток этого и следующих возмещений пересчитается сам. Каждая правка попадает в журнал.
+          </p>
+          <button
+            id="btn-finish-editing"
+            onClick={async () => {
+              setEditing(false);
+              await load();
+            }}
+            className="w-full min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-black uppercase tracking-wider"
+          >
+            Готово
+          </button>
+        </div>
+      )}
       {isDraft && (
         <p id="reimb-draft-banner" className="rounded-xl bg-amber-100 border border-amber-300 text-amber-950 px-4 py-2 text-xs font-bold">
           Черновик: всё, что вы вносите, запоминается. Возмещение считается готовым, только когда вы нажмёте «Сохранить возмещение» внизу.
@@ -706,7 +829,7 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
           <div className="pl-3 min-w-0" id="reimb-topups">
             <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Получено ещё</span>
             <p className="text-xl font-black tabular-nums mt-0.5 text-emerald-700">{totals.topups ? `+${money(totals.topups)}` : money(0)}</p>
-            {isDraft && (
+            {canEdit && (
               <button id="btn-add-topup" onClick={() => setShowTopup((v) => !v)} className="mt-1 text-[11px] font-bold text-emerald-700 underline underline-offset-2">
                 {showTopup ? 'скрыть' : '+ мне дали подотчёт'}
               </button>
@@ -740,7 +863,7 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
                 </span>
                 <span className="flex items-center gap-1 shrink-0 font-bold tabular-nums text-emerald-700">
                   +{money(l.amount)}
-                  {isDraft && (
+                  {canEdit && (
                     <button onClick={() => removeLine(l)} disabled={busy} aria-label="Удалить пополнение" className="w-7 h-7 rounded-lg text-slate-300 hover:text-rose-600 flex items-center justify-center">
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -751,7 +874,7 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
           </div>
         )}
 
-        {isDraft && showTopup && (
+        {canEdit && showTopup && (
           <div className="mt-3 pt-3 border-t border-slate-100 grid grid-cols-[1fr_1fr] gap-2">
             <input value={topAmount} onChange={(e) => setTopAmount(e.target.value)} inputMode="numeric" placeholder="сумма, ₸" className={input} id="input-topup-amount" aria-label="Сумма пополнения" />
             <input type="date" value={topDate} max={almatyToday()} onChange={(e) => setTopDate(e.target.value)} className={input} aria-label="Дата пополнения" />
@@ -769,8 +892,8 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
         <div className="px-4 py-2.5 border-b border-slate-100 flex items-center gap-2 text-slate-600">
           <Wallet className="w-4 h-4" />
           <h3 className="text-xs font-black uppercase tracking-wider">Расходы</h3>
-          {isDraft && <span className="ml-auto text-[10px] text-slate-400 hidden md:inline">строка добавится сама, когда заполните её</span>}
-          {isDraft && (
+          {canEdit && <span className="ml-auto text-[10px] text-slate-400 hidden md:inline">строка добавится сама, когда заполните её</span>}
+          {canEdit && (
             <button
               id="btn-edit-categories"
               onClick={() => setShowCats((v) => !v)}
@@ -781,7 +904,7 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
           )}
         </div>
 
-        {isDraft && showCats && (
+        {canEdit && showCats && (
           <div id="reimb-cats-panel" className="px-3 py-3 bg-slate-50 border-b border-slate-100 space-y-2">
             {cats.map((c) => (
               <div key={c.name} className="rounded-xl border border-slate-200 bg-white p-2.5 flex items-center gap-2">
@@ -835,10 +958,11 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
             <span />
           </div>
 
-          {sortedExpenses.length === 0 && !isDraft && <p className="px-4 py-5 text-center text-sm text-slate-400">Расходов нет.</p>}
+          {sortedExpenses.length === 0 && !canEdit && <p className="px-4 py-5 text-center text-sm text-slate-400">Расходов нет.</p>}
           {sortedExpenses.map((l) => {
+            if (editing) return <EditableRow key={l.id} line={l} cats={cats} busy={busy} onPatch={patchLine} onDelete={removeLine} />;
             const bg = COLOR_BG[cats.find((c) => c.name === l.category)?.color || 'gray'] || COLOR_BG.gray;
-            const del = isDraft ? (
+            const del = canEdit ? (
               <button onClick={() => removeLine(l)} disabled={busy} aria-label={`Удалить строку: ${l.title}`} className="w-8 h-8 justify-self-end rounded-lg text-slate-500 hover:text-rose-600 hover:bg-white/70 flex items-center justify-center">
                 <Trash2 className="w-4 h-4" />
               </button>
@@ -872,11 +996,11 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
             );
           })}
 
-          {isDraft &&
+          {canEdit &&
             Array.from({ length: blankCount }, (_, i) => (
               <BlankRow key={i} index={i} value={getRow(i)} onChange={(v) => setRow(i, v)} cats={cats} defaultCat={lastCat} busy={busy} onSave={addExpense} onRemove={() => removeBlank(i)} canRemove={blankCount > 1} />
             ))}
-          {isDraft && (
+          {canEdit && (
             <button
               id="btn-more-rows"
               onClick={() => setExtraBlocks((n) => n + 1)}
