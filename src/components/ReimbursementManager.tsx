@@ -239,10 +239,13 @@ interface BlankRowProps {
   defaultCat: string;
   busy: boolean;
   onSave: (row: { title: string; amount: number; date: string; category: string }) => Promise<boolean>;
+  onRemove: () => void;
+  canRemove: boolean;
 }
 
 // Одна пустая строка таблицы: как только заполнена и фокус ушёл из неё (Tab, Enter, нажатие в другом месте), добавляется сама.
-const BlankRow: React.FC<BlankRowProps> = ({ index, value, onChange, cats, defaultCat, busy, onSave }) => {
+const BlankRow: React.FC<BlankRowProps> = ({ index, value, onChange, cats, defaultCat, busy, onSave, onRemove, canRemove }) => {
+  const [touched, setTouched] = useState(false);
   const { date, category, title, amount } = value;
   const setDate = (v: string) => onChange({ ...value, date: v });
   const setCategory = (v: string) => onChange({ ...value, category: v });
@@ -254,6 +257,10 @@ const BlankRow: React.FC<BlankRowProps> = ({ index, value, onChange, cats, defau
   const amountNum = Number(amount.replace(/\s/g, '').replace(',', '.'));
   const complete = !!cat && title.trim().length >= 2 && Number.isFinite(amountNum) && amountNum > 0 && !!date;
   const empty = !title.trim() && !amount.trim() && !category;
+  const missing: string[] = [];
+  if (!cat) missing.push('категорию');
+  if (title.trim().length < 2) missing.push('на что потратил');
+  if (!(Number.isFinite(amountNum) && amountNum > 0)) missing.push('сумму');
   const save = async () => {
     if (!complete || busy || saving.current) return;
     saving.current = true;
@@ -277,9 +284,15 @@ const BlankRow: React.FC<BlankRowProps> = ({ index, value, onChange, cats, defau
   };
   const onLeave = (e: React.FocusEvent<HTMLDivElement>) => {
     if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setTouched(!complete && !empty);
     save();
   };
-  const clear = () => onChange({ date, category: '', title: '', amount: '' });
+  // Корзинка: заполненную строку очищает, пустую убирает совсем.
+  const trash = () => {
+    setTouched(false);
+    if (empty) onRemove();
+    else onChange({ date, category: '', title: '', amount: '' });
+  };
   return (
     <div
       data-blank-row
@@ -299,13 +312,18 @@ const BlankRow: React.FC<BlankRowProps> = ({ index, value, onChange, cats, defau
       <input id={index === 0 ? 'input-amount' : undefined} value={amount} onChange={(e) => setAmount(e.target.value)} onKeyDown={onEnter} inputMode="numeric" enterKeyHint="done" placeholder="сумма, ₸" aria-label="Сумма" className={`${rowInput} md:text-right`} />
       <button
         id={index === 0 ? 'btn-clear-row' : undefined}
-        onClick={clear}
-        disabled={empty}
-        aria-label="Очистить строку"
+        onClick={trash}
+        disabled={empty && !canRemove}
+        aria-label={empty ? 'Убрать пустую строку' : 'Очистить строку'}
         className="hidden md:flex min-h-[42px] rounded-xl text-slate-400 hover:text-rose-600 disabled:opacity-30 items-center justify-center"
       >
         <Trash2 className="w-4 h-4" />
       </button>
+      {touched && !complete && !empty && (
+        <p data-row-hint className="col-span-2 md:col-span-5 text-[11px] font-bold text-rose-700">
+          Строка не добавлена: не указали {missing.join(', ')}.
+        </p>
+      )}
       {complete && (
         <button
           id={index === 0 ? 'btn-add-expense' : undefined}
@@ -400,6 +418,9 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
 
   const [lastCat, setLastCat] = useState(() => readLs(CAT_KEY));
   const [extraBlocks, setExtraBlocks] = useState(0);
+  const [removedBlanks, setRemovedBlanks] = useState(0);
+  const [saveMsg, setSaveMsg] = useState('');
+  const lastErr = useRef('');
   const [rowDrafts, setRowDrafts] = useState<RowDraft[]>(() => {
     try {
       const v = JSON.parse(window.localStorage.getItem(rowsKey(id)) || '[]');
@@ -468,7 +489,15 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
   }, [load]);
 
   const isDraft = rm?.status === 'draft';
-  const totals = useMemo(() => computeReimbursementTotals(rm?.openingBalance || 0, lines), [rm?.openingBalance, lines]);
+  const baseTotals = useMemo(() => computeReimbursementTotals(rm?.openingBalance || 0, lines), [rm?.openingBalance, lines]);
+  // Сумма строк, которые вы вносите прямо сейчас: остаток считается сразу, не дожидаясь, пока строка добавится.
+  const rowAmount = (r?: RowDraft) => {
+    const n = Number((r?.amount || '').replace(/\s/g, '').replace(',', '.'));
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  const pending = rowDrafts.reduce((a, r) => a + rowAmount(r), 0);
+  const pendingCount = rowDrafts.filter((r) => rowAmount(r) > 0).length;
+  const totals = { ...baseTotals, expenses: baseTotals.expenses + pending, balance: baseTotals.balance - pending };
   const expenses = lines.filter((l) => l.kind === 'expense');
   const topups = lines.filter((l) => l.kind === 'topup');
   // Остаток вводят руками только у самого первого возмещения: у остальных он идёт из прошлого.
@@ -509,6 +538,7 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
       return true;
     } catch (e: any) {
       setMsg(e.message);
+      lastErr.current = e.message;
       return false;
     } finally {
       setBusy(false);
@@ -590,7 +620,50 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
   const rowInput = 'w-full min-w-0 px-2.5 min-h-[42px] text-sm border border-slate-300 rounded-xl bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500';
   // Пустых строк всегда столько, чтобы вместе с внесёнными было не меньше 5; «+ ещё 5 строк» добавляет следующие.
   const lastFilled = rowDrafts.reduce((acc, r, i) => (r && (r.title?.trim() || r.amount?.trim() || r.category) ? i : acc), -1);
-  const blankCount = Math.max(Math.max(1, 5 - sortedExpenses.length) + extraBlocks * 5, lastFilled + 1);
+  const blankCount = Math.max(1, Math.max(Math.max(1, 5 - sortedExpenses.length) + extraBlocks * 5 - removedBlanks, lastFilled + 1));
+  const removeBlank = (i: number) => {
+    setRowDrafts((prev) => prev.filter((_, j) => j !== i));
+    setRemovedBlanks((n) => n + 1);
+  };
+
+  // «Сохранить возмещение»: сначала добавляем все заполненные строки, а если какая-то заполнена не до конца, говорим, чего не хватает.
+  const startSave = async () => {
+    setSaveMsg('');
+    const problems: string[] = [];
+    let added = 0;
+    for (let i = 0; i < rowDrafts.length; i++) {
+      const r = rowDrafts[i];
+      if (!r || (!r.title.trim() && !r.amount.trim() && !r.category)) continue;
+      const cat = r.category || lastCat;
+      const amountN = rowAmount(r);
+      const miss: string[] = [];
+      if (!cat) miss.push('категорию');
+      if (r.title.trim().length < 2) miss.push('на что потратил');
+      if (!amountN) miss.push('сумму');
+      const what = r.title.trim() ? `«${r.title.trim()}»` : `с суммой ${r.amount.trim()}`;
+      if (miss.length) {
+        problems.push(`в строке ${what} не указали ${miss.join(', ')}`);
+        continue;
+      }
+      lastErr.current = '';
+      const ok = await addExpense({ title: r.title.trim(), amount: amountN, date: r.date || almatyToday(), category: cat });
+      if (!ok) {
+        setSaveMsg(`Не удалось добавить строку ${what}: ${lastErr.current || 'ошибка связи, попробуйте ещё раз'}`);
+        return;
+      }
+      added++;
+      setRow(i, { date: r.date, category: '', title: '', amount: '' });
+    }
+    if (problems.length) {
+      setSaveMsg(`Не могу сохранить: ${problems.join('; ')}. Заполните строку или очистите её корзинкой.`);
+      return;
+    }
+    if (lines.length + added === 0) {
+      setSaveMsg('Не могу сохранить: в возмещении нет ни одной строки расхода или пополнения.');
+      return;
+    }
+    setConfirm('save');
+  };
   return (
     <div className="max-w-5xl mx-auto space-y-3 pb-24">
       <div className="flex items-center justify-between gap-2">
@@ -801,7 +874,7 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
 
           {isDraft &&
             Array.from({ length: blankCount }, (_, i) => (
-              <BlankRow key={i} index={i} value={getRow(i)} onChange={(v) => setRow(i, v)} cats={cats} defaultCat={lastCat} busy={busy} onSave={addExpense} />
+              <BlankRow key={i} index={i} value={getRow(i)} onChange={(v) => setRow(i, v)} cats={cats} defaultCat={lastCat} busy={busy} onSave={addExpense} onRemove={() => removeBlank(i)} canRemove={blankCount > 1} />
             ))}
           {isDraft && (
             <button
@@ -821,6 +894,7 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
 
       {/* Остаток сразу подсчитывается */}
       <div className={`rounded-2xl border p-4 ${totals.balance < 0 ? 'bg-rose-50 border-rose-200' : 'bg-emerald-50 border-emerald-200'}`} id="reimb-balance">
+        {pendingCount > 0 && <p className="text-[11px] font-bold text-amber-800 mb-1">В остаток уже входят строки, которые вы вносите ({pendingCount}): {money(pending)}</p>}
         <p className="text-xs text-slate-600 tabular-nums">
           {money(rm.openingBalance)} {totals.topups ? `+ ${money(totals.topups)}` : ''} − {money(totals.expenses)}
         </p>
@@ -866,7 +940,8 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
             </div>
           ) : (
             <>
-              <button id="btn-save-reimbursement" onClick={() => setConfirm('save')} disabled={busy || lines.length === 0} className="w-full min-h-[52px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-sm font-black uppercase tracking-wider flex items-center justify-center gap-2">
+              {saveMsg && <p id="reimb-save-msg" className="rounded-xl bg-rose-50 border border-rose-200 text-rose-900 px-4 py-2.5 text-sm font-bold">{saveMsg}</p>}
+              <button id="btn-save-reimbursement" onClick={startSave} disabled={busy} className="w-full min-h-[52px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-sm font-black uppercase tracking-wider flex items-center justify-center gap-2">
                 <CheckCircle2 className="w-5 h-5" /> Сохранить возмещение
               </button>
               <button onClick={() => setConfirm('cancel')} className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white text-slate-600 text-xs font-bold uppercase tracking-wider">
