@@ -30,6 +30,7 @@ interface RowDraft {
   title: string;
   amount: string;
 }
+const NO_CAT = '__none__'; // явный выбор «без категории»
 const emptyRow = (): RowDraft => ({ date: almatyToday(), category: '', title: '', amount: '' });
 
 // Категории расходов, как в таблице бухгалтера: у каждой свой цвет строки.
@@ -253,12 +254,11 @@ const BlankRow: React.FC<BlankRowProps> = ({ index, value, onChange, cats, defau
   const setAmount = (v: string) => onChange({ ...value, amount: v });
   const saving = useRef(false);
   const rowInput = 'w-full min-w-0 px-2.5 min-h-[42px] text-sm border border-slate-300 rounded-xl bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500';
-  const cat = category || defaultCat;
+  const cat = category === NO_CAT ? '' : category || defaultCat;
   const amountNum = Number(amount.replace(/\s/g, '').replace(',', '.'));
-  const complete = !!cat && title.trim().length >= 2 && Number.isFinite(amountNum) && amountNum > 0 && !!date;
-  const empty = !title.trim() && !amount.trim() && !category;
+  const complete = title.trim().length >= 2 && Number.isFinite(amountNum) && amountNum > 0 && !!date;
+  const empty = !title.trim() && !amount.trim();
   const missing: string[] = [];
-  if (!cat) missing.push('категорию');
   if (title.trim().length < 2) missing.push('на что потратил');
   if (!(Number.isFinite(amountNum) && amountNum > 0)) missing.push('сумму');
   const save = async () => {
@@ -301,8 +301,9 @@ const BlankRow: React.FC<BlankRowProps> = ({ index, value, onChange, cats, defau
       className={`${index === 0 ? 'order-first md:order-none grid' : 'hidden md:grid'} grid-cols-2 md:grid-cols-[128px_minmax(0,1.2fr)_minmax(0,2.4fr)_112px_40px] gap-2 px-3 py-2 bg-white border-t border-slate-100`}
     >
       <input type="date" value={date} max={almatyToday()} onChange={(e) => setDate(e.target.value)} onKeyDown={onEnter} aria-label="Число" className={rowInput} />
-      <select id={index === 0 ? 'input-category' : undefined} value={cat} onChange={(e) => setCategory(e.target.value)} aria-label="Категория" className={rowInput}>
+      <select id={index === 0 ? 'input-category' : undefined} value={category === NO_CAT ? NO_CAT : cat} onChange={(e) => setCategory(e.target.value)} aria-label="Категория" className={rowInput}>
         <option value="">категория</option>
+        <option value={NO_CAT}>без категории</option>
         {cats.map((c) => (
           <option key={c.name} value={c.name}>{c.name}</option>
         ))}
@@ -619,7 +620,7 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
   const label = 'block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1';
   const rowInput = 'w-full min-w-0 px-2.5 min-h-[42px] text-sm border border-slate-300 rounded-xl bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500';
   // Пустых строк всегда столько, чтобы вместе с внесёнными было не меньше 5; «+ ещё 5 строк» добавляет следующие.
-  const lastFilled = rowDrafts.reduce((acc, r, i) => (r && (r.title?.trim() || r.amount?.trim() || r.category) ? i : acc), -1);
+  const lastFilled = rowDrafts.reduce((acc, r, i) => (r && (r.title?.trim() || r.amount?.trim()) ? i : acc), -1);
   const blankCount = Math.max(1, Math.max(Math.max(1, 5 - sortedExpenses.length) + extraBlocks * 5 - removedBlanks, lastFilled + 1));
   const removeBlank = (i: number) => {
     setRowDrafts((prev) => prev.filter((_, j) => j !== i));
@@ -633,11 +634,10 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
     let added = 0;
     for (let i = 0; i < rowDrafts.length; i++) {
       const r = rowDrafts[i];
-      if (!r || (!r.title.trim() && !r.amount.trim() && !r.category)) continue;
-      const cat = r.category || lastCat;
+      if (!r || (!r.title.trim() && !r.amount.trim())) continue;
+      const cat = r.category === NO_CAT ? '' : r.category || lastCat;
       const amountN = rowAmount(r);
       const miss: string[] = [];
-      if (!cat) miss.push('категорию');
       if (r.title.trim().length < 2) miss.push('на что потратил');
       if (!amountN) miss.push('сумму');
       const what = r.title.trim() ? `«${r.title.trim()}»` : `с суммой ${r.amount.trim()}`;

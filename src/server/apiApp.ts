@@ -5365,7 +5365,6 @@ export function createApiApp() {
       const cleanCat = String(category || '').trim().replace(/\s+/g, ' ').slice(0, 60);
       const cleanSub = String(subcategory || '').trim().replace(/\s+/g, ' ').slice(0, 60);
       if (kind === 'expense') {
-        if (cleanCat.length < 2) return res.status(400).json({ error: 'Выберите категорию расхода' });
         if (cleanTitle.length < 2) return res.status(400).json({ error: 'Напишите, на что потрачено' });
       }
       const { row, lines } = await reimbLoad(id);
@@ -5386,7 +5385,7 @@ export function createApiApp() {
         line_date: day,
         created_by: String(actorName || '') || null,
       };
-      const withCats: Record<string, any> = kind === 'expense' ? { ...base, category: cleanCat, subcategory: cleanSub || null } : base;
+      const withCats: Record<string, any> = kind === 'expense' ? { ...base, category: cleanCat || null, subcategory: cleanSub || null } : base;
       let ins = await supabase
         .from('reimbursement_lines')
         .insert(withCats)
@@ -5400,7 +5399,7 @@ export function createApiApp() {
       }
       if (ins.error) throw ins.error;
       const data = ins.data;
-      reimbLog(id, kind === 'expense' ? 'add_expense' : 'add_topup', kind === 'expense' ? `Добавлена строка «${cleanTitle}», ${sum.toLocaleString('ru-RU')} ₸, ${cleanCat}` : `Добавлено пополнение ${sum.toLocaleString('ru-RU')} ₸${cleanTitle && cleanTitle !== 'Пополнение' ? ` («${cleanTitle}»)` : ''}`, String(actorName || ''));
+      reimbLog(id, kind === 'expense' ? 'add_expense' : 'add_topup', kind === 'expense' ? `Добавлена строка «${cleanTitle}», ${sum.toLocaleString('ru-RU')} ₸${cleanCat ? ', ' + cleanCat : ', без категории'}` : `Добавлено пополнение ${sum.toLocaleString('ru-RU')} ₸${cleanTitle && cleanTitle !== 'Пополнение' ? ` («${cleanTitle}»)` : ''}`, String(actorName || ''));
       res.json({ line: reimbLineOut(data), ...(warning ? { warning } : {}) });
     } catch (e) {
       reimbFail(res, e, 'добавить строку');
