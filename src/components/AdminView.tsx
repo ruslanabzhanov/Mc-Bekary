@@ -174,7 +174,27 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [isCostingsModalOpen, setIsCostingsModalOpen] = useState(false);
   const [isTimesheetOpen, setIsTimesheetOpen] = useState(false);
   const [isAttendanceOpen, setIsAttendanceOpen] = useState(false);
-  const [isReimbursementOpen, setIsReimbursementOpen] = useState(false);
+  // Раздел «Возмещение» открывается сам, если приложение свернули, пока шло заполнение.
+  const [isReimbursementOpen, setIsReimbursementOpen] = useState(() => {
+    try {
+      return !!window.localStorage.getItem('mc-bekary-reimb-editing');
+    } catch {
+      return false;
+    }
+  });
+  // Есть ли неоконченное возмещение: тогда плитка жёлтая.
+  const [reimbDraftNo, setReimbDraftNo] = useState<number | null>(null);
+  useEffect(() => {
+    if (!telegramInitData) return;
+    fetch('/api/reimbursements', { headers: { 'x-telegram-init-data': telegramInitData } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!d) return;
+        const dr = (d.reimbursements || []).find((x: any) => x.status === 'draft');
+        setReimbDraftNo(dr ? Number(dr.number) : null);
+      })
+      .catch(() => {});
+  }, [telegramInitData, isReimbursementOpen]);
   const [isTasksOpen, setIsTasksOpen] = useState(false);
   // Сколько задач ждут проверки / просрочено — число на плитке «Задачи».
   const [taskSummary, setTaskSummary] = useState<{ review: number; overdue: number } | null>(null);
@@ -568,12 +588,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
             onClick={() => setIsReimbursementOpen(true)}
             disabled={!canDo('manage_personnel')}
             title={!canDo('manage_personnel') ? 'Отключено Владельцем' : undefined}
-            className="bg-slate-50 hover:bg-indigo-50/60 p-4 rounded-xl border border-slate-200 hover:border-indigo-300 transition-all cursor-pointer group shadow-2xs text-center flex flex-col items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-slate-50"
+            className={`p-4 rounded-xl border transition-all cursor-pointer group shadow-2xs text-center flex flex-col items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed ${reimbDraftNo ? 'bg-amber-100 hover:bg-amber-200/70 border-amber-400' : 'bg-slate-50 hover:bg-indigo-50/60 border-slate-200 hover:border-indigo-300 disabled:hover:bg-slate-50'}`}
           >
-            <span className="text-[10px] font-black uppercase text-indigo-700 tracking-widest group-hover:text-indigo-900 transition-colors block">
+            <span className={`text-[10px] font-black uppercase tracking-widest transition-colors block ${reimbDraftNo ? 'text-amber-900' : 'text-indigo-700 group-hover:text-indigo-900'}`}>
               Возмещение
             </span>
             <Wallet className="w-6 h-6 text-slate-900 mt-1.5" />
+            {reimbDraftNo ? <span id="reimb-draft-tag" className="mt-1 text-[10px] font-black uppercase text-amber-900">черновик №{reimbDraftNo}</span> : null}
           </button>
 
           <button

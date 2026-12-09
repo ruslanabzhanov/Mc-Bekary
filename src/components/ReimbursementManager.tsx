@@ -21,6 +21,16 @@ const isoLong = (iso: string) => {
 const dateOf = (iso: string) => new Date(iso).toLocaleDateString('sv-SE', { timeZone: 'Asia/Almaty' });
 const money = (n: number) => `${n < 0 ? '−' : ''}${Math.abs(Math.round(n)).toLocaleString('ru-RU')} ₸`;
 const CAT_KEY = 'mc-bekary-reimb-cat';
+const EDITING_KEY = 'mc-bekary-reimb-editing';
+const rowsKey = (id: number) => `mc-bekary-reimb-rows-${id}`;
+// Содержимое строки, которую ещё заполняют. Хранится на устройстве, чтобы не пропасть, если приложение свернули.
+interface RowDraft {
+  date: string;
+  category: string;
+  title: string;
+  amount: string;
+}
+const emptyRow = (): RowDraft => ({ date: almatyToday(), category: '', title: '', amount: '' });
 
 // Категории расходов, как в таблице бухгалтера: у каждой свой цвет строки.
 interface Cat {
@@ -60,7 +70,12 @@ type Api = <T = any>(path: string, init?: { method?: string; body?: unknown }) =
 export const ReimbursementManager: React.FC<ReimbursementManagerProps> = ({ telegramInitData, actorName, staff }) => {
   const [list, setList] = useState<Reimbursement[] | null>(null);
   const [error, setError] = useState<{ text: string; noTables?: boolean } | null>(null);
-  const [openId, setOpenId] = useState<number | null>(null);
+  const [openId, setOpenId] = useState<number | null>(() => Number(readLs(EDITING_KEY)) || null);
+  useEffect(() => {
+    writeLs(EDITING_KEY, openId === null ? '' : String(openId));
+  }, [openId]);
+  // Закрыли раздел сами: при следующем запуске он не откроется. Если приложение свернули и его выгрузило, метка остаётся.
+  useEffect(() => () => writeLs(EDITING_KEY, ''), []);
   const [isCreating, setIsCreating] = useState(false);
 
   const api = useCallback<Api>(
@@ -145,7 +160,7 @@ export const ReimbursementManager: React.FC<ReimbursementManagerProps> = ({ tele
         id="btn-new-reimbursement"
         onClick={startNew}
         disabled={isCreating || (error?.noTables ?? false) || list === null}
-        className="w-full min-h-[64px] rounded-2xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white shadow-sm flex items-center justify-center gap-3 transition-all"
+        className={`w-full min-h-[64px] rounded-2xl disabled:opacity-50 shadow-sm flex items-center justify-center gap-3 transition-all ${draft ? 'bg-amber-400 hover:bg-amber-500 text-amber-950' : 'bg-indigo-600 hover:bg-indigo-700 text-white'}`}
       >
         {isCreating ? <Loader2 className="w-5 h-5 animate-spin" /> : <Plus className="w-6 h-6" />}
         <span className="text-left">
@@ -153,7 +168,7 @@ export const ReimbursementManager: React.FC<ReimbursementManagerProps> = ({ tele
             {draft ? `Продолжить возмещение №${draft.number}` : 'Добавить новое возмещение'}
           </span>
           <span className="block text-[11px] opacity-85">
-            {draft ? 'Черновик ещё не сохранён' : 'Остаток с прошлого подставится сам'}
+            {draft ? 'Черновик: не сохранён, пока не нажмёте «Сохранить возмещение»' : 'Остаток с прошлого подставится сам'}
           </span>
         </span>
       </button>
@@ -177,7 +192,7 @@ export const ReimbursementManager: React.FC<ReimbursementManagerProps> = ({ tele
               <button
                 key={r.id}
                 onClick={() => setOpenId(r.id)}
-                className="w-full text-left px-4 py-3 flex items-center gap-3 hover:bg-slate-50 active:bg-slate-100"
+                className={`w-full text-left px-4 py-3 flex items-center gap-3 active:bg-slate-100 ${r.status === 'draft' ? 'bg-amber-50 hover:bg-amber-100/70 border-l-4 border-amber-400' : 'hover:bg-slate-50'}`}
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
@@ -218,6 +233,8 @@ const fullDate = (iso: string) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.
 
 interface BlankRowProps {
   index: number;
+  value: RowDraft;
+  onChange: (v: RowDraft) => void;
   cats: Cat[];
   defaultCat: string;
   busy: boolean;
@@ -225,11 +242,12 @@ interface BlankRowProps {
 }
 
 // Одна пустая строка таблицы: как только заполнена и фокус ушёл из неё (Tab, Enter, нажатие в другом месте), добавляется сама.
-const BlankRow: React.FC<BlankRowProps> = ({ index, cats, defaultCat, busy, onSave }) => {
-  const [date, setDate] = useState(almatyToday());
-  const [category, setCategory] = useState('');
-  const [title, setTitle] = useState('');
-  const [amount, setAmount] = useState('');
+const BlankRow: React.FC<BlankRowProps> = ({ index, value, onChange, cats, defaultCat, busy, onSave }) => {
+  const { date, category, title, amount } = value;
+  const setDate = (v: string) => onChange({ ...value, date: v });
+  const setCategory = (v: string) => onChange({ ...value, category: v });
+  const setTitle = (v: string) => onChange({ ...value, title: v });
+  const setAmount = (v: string) => onChange({ ...value, amount: v });
   const saving = useRef(false);
   const rowInput = 'w-full min-w-0 px-2.5 min-h-[42px] text-sm border border-slate-300 rounded-xl bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500';
   const cat = category || defaultCat;
@@ -242,9 +260,7 @@ const BlankRow: React.FC<BlankRowProps> = ({ index, cats, defaultCat, busy, onSa
     const ok = await onSave({ title: title.trim(), amount: amountNum, date, category: cat });
     saving.current = false;
     if (ok) {
-      setTitle('');
-      setAmount('');
-      setCategory('');
+      onChange({ date, category: '', title: '', amount: '' });
       // Расходов за раз 5–15: на компьютере курсор переходит в первую свободную строку.
       if (window.matchMedia?.('(pointer: fine)').matches) {
         setTimeout(() => {
@@ -263,11 +279,7 @@ const BlankRow: React.FC<BlankRowProps> = ({ index, cats, defaultCat, busy, onSa
     if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
     save();
   };
-  const clear = () => {
-    setTitle('');
-    setAmount('');
-    setCategory('');
-  };
+  const clear = () => onChange({ date, category: '', title: '', amount: '' });
   return (
     <div
       data-blank-row
@@ -388,6 +400,32 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
 
   const [lastCat, setLastCat] = useState(() => readLs(CAT_KEY));
   const [extraBlocks, setExtraBlocks] = useState(0);
+  const [rowDrafts, setRowDrafts] = useState<RowDraft[]>(() => {
+    try {
+      const v = JSON.parse(window.localStorage.getItem(rowsKey(id)) || '[]');
+      return Array.isArray(v) ? v : [];
+    } catch {
+      return [];
+    }
+  });
+  const getRow = (i: number): RowDraft => ({ ...emptyRow(), ...(rowDrafts[i] || {}) });
+  const setRow = (i: number, v: RowDraft) =>
+    setRowDrafts((prev) => {
+      const next = [...prev];
+      while (next.length <= i) next.push(emptyRow());
+      next[i] = v;
+      return next;
+    });
+  useEffect(() => {
+    writeLs(rowsKey(id), JSON.stringify(rowDrafts));
+  }, [id, rowDrafts]);
+  const clearRowDrafts = () => {
+    try {
+      window.localStorage.removeItem(rowsKey(id));
+    } catch {
+      /* ignore */
+    }
+  };
   const [cats, setCats] = useState<Cat[]>([]);
   const [showCats, setShowCats] = useState(false);
   const [newCat, setNewCat] = useState('');
@@ -509,12 +547,14 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
       const d = await api<{ reimbursement: Reimbursement }>(`/${id}/save`, { method: 'POST', body: {} });
       setRm(d.reimbursement);
       setConfirm(null);
+      clearRowDrafts();
       await load();
     });
 
   const cancelDraft = () =>
     run(async () => {
       await api(`/${id}`, { method: 'DELETE', body: {} });
+      clearRowDrafts();
       onBack();
     });
 
@@ -549,7 +589,8 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
   const label = 'block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1';
   const rowInput = 'w-full min-w-0 px-2.5 min-h-[42px] text-sm border border-slate-300 rounded-xl bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500';
   // Пустых строк всегда столько, чтобы вместе с внесёнными было не меньше 5; «+ ещё 5 строк» добавляет следующие.
-  const blankCount = Math.max(1, 5 - sortedExpenses.length) + extraBlocks * 5;
+  const lastFilled = rowDrafts.reduce((acc, r, i) => (r && (r.title?.trim() || r.amount?.trim() || r.category) ? i : acc), -1);
+  const blankCount = Math.max(Math.max(1, 5 - sortedExpenses.length) + extraBlocks * 5, lastFilled + 1);
   return (
     <div className="max-w-5xl mx-auto space-y-3 pb-24">
       <div className="flex items-center justify-between gap-2">
@@ -558,11 +599,18 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
         </button>
         <div className="text-right min-w-0">
           <h3 className="text-sm font-black text-slate-900">
-            Возмещение №{rm.number} {isDraft ? '· черновик' : '· сохранено'}
+            Возмещение №{rm.number}{' '}
+            {isDraft ? <span className="text-[10px] font-black uppercase px-1.5 py-0.5 rounded bg-amber-300 text-amber-950 align-middle">черновик</span> : '· сохранено'}
           </h3>
           <p className="text-[11px] text-slate-500">{isoLong(dateOf(rm.savedAt || rm.createdAt))}</p>
         </div>
       </div>
+
+      {isDraft && (
+        <p id="reimb-draft-banner" className="rounded-xl bg-amber-100 border border-amber-300 text-amber-950 px-4 py-2 text-xs font-bold">
+          Черновик: всё, что вы вносите, запоминается. Возмещение считается готовым, только когда вы нажмёте «Сохранить возмещение» внизу.
+        </p>
+      )}
 
       {msg && <p className="rounded-xl bg-rose-50 border border-rose-200 text-rose-900 px-4 py-2.5 text-sm font-bold">{msg}</p>}
 
@@ -753,7 +801,7 @@ const Editor = ({ id, api, telegramInitData, staff, onBack }: EditorProps) => {
 
           {isDraft &&
             Array.from({ length: blankCount }, (_, i) => (
-              <BlankRow key={i} index={i} cats={cats} defaultCat={lastCat} busy={busy} onSave={addExpense} />
+              <BlankRow key={i} index={i} value={getRow(i)} onChange={(v) => setRow(i, v)} cats={cats} defaultCat={lastCat} busy={busy} onSave={addExpense} />
             ))}
           {isDraft && (
             <button
